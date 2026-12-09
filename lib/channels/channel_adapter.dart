@@ -1,3 +1,6 @@
+import '../core/config/channel_config.dart';
+import '../core/protocol/ysdk_qq.dart';
+
 /// 渠道适配器统一接口。
 ///
 /// 注意 `adapterId` 与 `loginChannel` 的区别（上游 channelmgr.py:551-558）：
@@ -14,4 +17,10 @@ abstract interface class ChannelAdapter {
 
   /// WebView 登录入口；纯扫码渠道可为 null。
   String? get loginUrl;
+
+  Future<Map<String, Object?>> buildChannelData({
+    required MyappSession session,
+    required String gameId,
+    required ClientVersions versions,
+  });
 }

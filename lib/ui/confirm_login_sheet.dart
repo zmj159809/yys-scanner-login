@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../channels/impl/myapp_qq_adapter.dart';
+import '../channels/channel_adapter.dart';
 import '../core/config/channel_config.dart';
 import '../core/protocol/http.dart';
 import '../core/protocol/netease_qr.dart';
@@ -22,7 +22,7 @@ class ConfirmLoginSheet extends StatefulWidget {
   });
 
   final String uuid;
-  final MyappQqAdapter adapter;
+  final ChannelAdapter adapter;
   final MyappSession session;
   final ChannelConfig config;
   final NeteaseQr qr;
@@ -31,7 +31,7 @@ class ConfirmLoginSheet extends StatefulWidget {
   static Future<bool?> show(
     BuildContext context, {
     required String uuid,
-    required MyappQqAdapter adapter,
+    required ChannelAdapter adapter,
     required MyappSession session,
     required ChannelConfig config,
     required NeteaseQr qr,

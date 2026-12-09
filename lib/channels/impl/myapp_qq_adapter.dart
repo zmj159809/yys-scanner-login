@@ -9,6 +9,8 @@ import '../channel_adapter.dart';
 
 /// 应用宝 QQ 渠道适配器。对齐上游 `qqChannelHandler.py`。
 class MyappQqAdapter implements ChannelAdapter {
+  static const id = 'myapp_qq';
+
   MyappQqAdapter({
     required this.entry,
     required this.device,
@@ -22,7 +24,7 @@ class MyappQqAdapter implements ChannelAdapter {
   final YsdkQq ysdk;
 
   @override
-  String get adapterId => 'myapp_qq';
+  String get adapterId => id;
 
   /// 关键：与微信共用 `myapp`，不是 `myapp_qq`。
   @override
@@ -59,6 +61,7 @@ class MyappQqAdapter implements ChannelAdapter {
       });
 
   /// 走 uni_sauth 换取 unisdk 数据，产出 confirm_login 所需的 channelData。
+  @override
   Future<Map<String, Object?>> buildChannelData({
     required MyappSession session,
     required String gameId,

@@ -4,23 +4,26 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../protocol/ysdk_qq.dart';
 
+typedef SavedSession = ({MyappSession session, String? nickname});
+
 /// 账号凭据保管库。
 ///
 /// 底层走 Android Keystore / iOS Keychain（`flutter_secure_storage`），
 /// 100% 本地、零中转。**严禁明文落盘或写入日志。**
 class AccountVault {
   AccountVault({FlutterSecureStorage? storage})
-      : _s = storage ??
-            // flutter_secure_storage 11.x 的 AndroidOptions 默认已是
-            // Keystore 包裹的 RSA-OAEP + AES-GCM，无需再指定旧的
-            // encryptedSharedPreferences（该参数已移除）。
-            //
-            // **resetOnError 必须关掉**：它默认为 true，一旦读取/解密出错
-            // （系统升级、Keystore 密钥失效等）就会**静默删除全部凭据**。
-            // 对账号保管库来说，宁可报错让用户重登，也不能悄悄清空数据。
-            const FlutterSecureStorage(
-              aOptions: AndroidOptions(resetOnError: false),
-            );
+    : _s =
+          storage ??
+          // flutter_secure_storage 11.x 的 AndroidOptions 默认已是
+          // Keystore 包裹的 RSA-OAEP + AES-GCM，无需再指定旧的
+          // encryptedSharedPreferences（该参数已移除）。
+          //
+          // **resetOnError 必须关掉**：它默认为 true，一旦读取/解密出错
+          // （系统升级、Keystore 密钥失效等）就会**静默删除全部凭据**。
+          // 对账号保管库来说，宁可报错让用户重登，也不能悄悄清空数据。
+          const FlutterSecureStorage(
+            aOptions: AndroidOptions(resetOnError: false),
+          );
 
   final FlutterSecureStorage _s;
 
@@ -48,14 +51,13 @@ class AccountVault {
       key: _sessionKey(adapterId, session.openid),
       value: jsonEncode({...session.toJson(), 'nickname': nickname}),
     );
-    final ids = await listAccountIds();
-    if (!ids.contains(id)) {
-      ids.add(id);
-      await _s.write(key: _indexKey, value: jsonEncode(ids));
-    }
+    final ids = (await listAccountIds())
+      ..remove(id)
+      ..add(id);
+    await _s.write(key: _indexKey, value: jsonEncode(ids));
   }
 
-  Future<({MyappSession session, String? nickname})?> loadSession({
+  Future<SavedSession?> loadSession({
     required String adapterId,
     required String openid,
   }) async {
@@ -72,11 +74,40 @@ class AccountVault {
     }
   }
 
+  Future<SavedSession?> loadLatestSession({required String adapterId}) async =>
+      (await loadLatestSessions(adapterIds: [adapterId]))[adapterId];
+
+  /// 按最近保存的顺序返回各渠道的最新本地账号。
+  Future<Map<String, SavedSession>> loadLatestSessions({
+    required Iterable<String> adapterIds,
+  }) async {
+    final remaining = adapterIds.toSet();
+    final sessions = <String, SavedSession>{};
+    final ids = await listAccountIds();
+    for (final id in ids.reversed) {
+      if (remaining.isEmpty) break;
+      final separator = id.indexOf(':');
+      if (separator <= 0 || separator == id.length - 1) continue;
+      final adapterId = id.substring(0, separator);
+      if (!remaining.contains(adapterId)) continue;
+      final openid = id.substring(separator + 1);
+      final saved = await loadSession(adapterId: adapterId, openid: openid);
+      if (saved != null) {
+        sessions[adapterId] = saved;
+        remaining.remove(adapterId);
+      }
+    }
+    return sessions;
+  }
+
   /// 仅删除本地记录。
   ///
   /// **警告**：删本地记录**不会**让服务端凭据失效。要真正止损必须去渠道侧
   /// 取消授权 / 踢设备（见 settings 安全指引与 IMPLEMENTATION_PLAN §5）。
-  Future<void> delete({required String adapterId, required String openid}) async {
+  Future<void> delete({
+    required String adapterId,
+    required String openid,
+  }) async {
     await _s.delete(key: _sessionKey(adapterId, openid));
     final id = '$adapterId:$openid';
     final ids = (await listAccountIds())..remove(id);

@@ -71,6 +71,12 @@ class ChannelEntry {
   /// 应用宝微信的 wx_appid。
   String? get wxAppId => params['wx_appid']?.toString();
 
+  String? get bilibiliGameId => params['bili_game_id']?.toString();
+
+  String? get bilibiliAppKey => params['app_key']?.toString();
+
+  String? get bilibiliSdkVersion => params['sdk_ver']?.toString();
+
   static ChannelEntry fromJson(Map<String, dynamic> json) {
     final appChannel = json['app_channel'] as String;
     final block = json[appChannel];
