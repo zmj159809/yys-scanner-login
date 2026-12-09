@@ -4,10 +4,13 @@ import 'package:image_picker/image_picker.dart';
 import '../core/protocol/netease_qr.dart';
 import '../core/qr/qr_image_decoder.dart';
 
-/// 取二维码内容：相册选图解码，或手动粘贴。
+/// 取二维码内容，三条路：
+/// 1. **调起系统相机拍照**后解码（`ACTION_IMAGE_CAPTURE`，本 App 无需 CAMERA 权限）；
+/// 2. 相册选图解码；
+/// 3. 手动粘贴二维码内容或纯数字 uuid。
 ///
-/// 首版先做相册 + 手动输入两条路（足以打通端到端）；
-/// 相机实时扫码留到后续接入，避免引入需要 NDK 的原生依赖。
+/// 解码走纯 Dart `zxing2`，不引入闭源 MLKit 或需要 NDK 的原生依赖。
+/// App 内实时取景扫码（camera 插件逐帧解码）尚未接入，如有需要可后续追加。
 class ScannerPage extends StatefulWidget {
   const ScannerPage({super.key});
 
@@ -41,15 +44,24 @@ class _ScannerPageState extends State<ScannerPage> {
     Navigator.of(context).pop(r.uuid);
   }
 
-  Future<void> _pickImage() async {
+  /// 取图并解码。[source] 为 camera 时调起**系统相机**拍照。
+  ///
+  /// 走 `ACTION_IMAGE_CAPTURE` 交给系统相机 App，本 App 无需声明 CAMERA 权限。
+  /// 限制最长边 1920：纯 Dart 解码整幅像素，原图过大既慢又占内存，
+  /// 而 1920 对二维码识别绰绰有余。
+  Future<void> _pick(ImageSource source) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final file = await ImagePicker().pickImage(source: ImageSource.gallery);
+      final file = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: 1920,
+        maxHeight: 1920,
+      );
       if (file == null) {
-        setState(() => _busy = false);
+        if (mounted) setState(() => _busy = false);
         return;
       }
       final bytes = await file.readAsBytes();
@@ -58,7 +70,10 @@ class _ScannerPageState extends State<ScannerPage> {
       if (text == null) {
         setState(() {
           _busy = false;
-          _error = '图片中未识别到二维码。可改用手动粘贴。';
+          _error = source == ImageSource.camera
+              ? '照片里未识别到二维码。请对准 PC 屏幕上的二维码重拍'
+                  '（尽量避开反光与摩尔纹），或改用相册 / 手动粘贴。'
+              : '图片中未识别到二维码。可改用手动粘贴。';
         });
         return;
       }
@@ -67,7 +82,7 @@ class _ScannerPageState extends State<ScannerPage> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = '选图/解码失败: $e';
+          _error = '取图/解码失败: $e';
         });
       }
     }
@@ -94,12 +109,20 @@ class _ScannerPageState extends State<ScannerPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const Text(
-              '在 PC 端阴阳师登录界面截图二维码，然后从相册选择；'
-              '或直接粘贴二维码内容 / uuid。',
+              '三种方式任选：\n'
+              '① 打开相机，直接拍 PC 屏幕上的二维码；\n'
+              '② 先在 PC 端截图，再从相册选择；\n'
+              '③ 直接粘贴二维码内容或 uuid。',
             ),
             const SizedBox(height: 16),
             FilledButton.icon(
-              onPressed: _busy ? null : _pickImage,
+              onPressed: _busy ? null : () => _pick(ImageSource.camera),
+              icon: const Icon(Icons.photo_camera_outlined),
+              label: const Text('打开相机拍照识别'),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : () => _pick(ImageSource.gallery),
               icon: const Icon(Icons.photo_library_outlined),
               label: const Text('从相册选择二维码'),
             ),
