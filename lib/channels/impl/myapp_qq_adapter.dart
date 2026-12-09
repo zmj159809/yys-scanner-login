@@ -33,6 +33,15 @@ class MyappQqAdapter implements ChannelAdapter {
 
   String get qqAppId => entry.qqAppId ?? (throw StateError('g37 配置缺少 myapp.channel'));
 
+  /// 唯一登录入口：**扫码授权**。用户截屏后用手机 QQ「扫一扫 → 相册」识别，
+  /// 全程不必把 QQ 密码输入本 App 的 WebView。账密形态已主动移除。
+  ///
+  /// 为什么不做「拉起 QQ 客户端一键授权」：那条是原生 openSDK 流程，
+  /// QQ 会校验调用方**包名 + 签名**是否与 appid 在 QQ 互联登记的一致。
+  /// 本渠道 appid 1105545164 登记的是应用宝/网易的包
+  /// （`com.tencent.tmgp.yys.zqb`），不是本 App，冒充既违反条款也不稳定；
+  /// 且 openSDK 是闭源 .aar，与本项目 GPLv3 冲突。H5 流程不校验调用方包名，
+  /// 这正是上游与本实现都走 WebView 的原因。
   @override
   String? get loginUrl => YsdkQq.oauthUrl(qqAppId);
 

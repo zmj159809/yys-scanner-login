@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 
 import '../crypto/sign.dart';
+import '../util/json_value.dart';
 import 'http.dart';
 
 /// 应用宝（YSDK）QQ 登录。对齐上游 `qqLogin/qqChannel_windows.py`。
@@ -26,15 +27,46 @@ class YsdkQq {
   static String ysdkSig(String tsMs) => md5Hex('$tsMs$sigMagic');
 
   /// QQ OAuth 授权页。`redirect_uri=auth://tauth.qq.com/` 是拦截点。
-  static String oauthUrl(String qqAppId) =>
-      'https://openmobile.qq.com/oauth2.0/m_authorize'
-      '?client_id=$qqAppId&scope=all'
-      '&redirect_uri=auth://tauth.qq.com/&style=qr&response_type=code';
+  ///
+  /// **安全决策：默认且只提供扫码授权，不提供账号密码登录。**
+  ///
+  /// `style=qr` 会让 QQ 跳到 `xui.ptlogin2.qq.com/cgi-bin/xlogin?...&force_qr=1`
+  /// 展示登录二维码；用户用手机 QQ「扫一扫 → 相册」识别截图即可授权，
+  /// **全程不必把 QQ 密码输入本 App 的 WebView**。
+  ///
+  /// 反之 `display=mobile` 会渲染账密表单。虽然页面本身是腾讯域名，
+  /// 但宿主 App 具备注入 JS / 读取 DOM 的能力，用户无法自证清白，
+  /// 属于不必要的凭据泄露面，故本项目**主动放弃**该形态。
+  ///
+  /// [allowPasswordForm] 仅为协议研究保留，UI 不暴露；默认 false。
+  static String oauthUrl(String qqAppId, {bool allowPasswordForm = false}) {
+    const base = 'https://openmobile.qq.com/oauth2.0/m_authorize';
+    final common = '?client_id=$qqAppId&scope=all'
+        '&redirect_uri=auth://tauth.qq.com/&response_type=code';
+    final tail = allowPasswordForm ? '&display=mobile' : '&style=qr';
+    return '$base$common$tail';
+  }
 
   /// 解析 WebView 回调 URL；不是回调则返回 null。
   static QqCallback? parseCallback(String url) {
-    final uri = Uri.tryParse(url);
+    var uri = Uri.tryParse(url);
     if (uri == null) return null;
+
+    // QQ 有时返回 `http://auth://tauth.qq.com/`，Chromium 会规范化成
+    // `http://auth//tauth.qq.com/`（host=auth，path=//tauth.qq.com/）。
+    // 必须在 DNS 解析前拦下并还原，否则 WebView 会去解析不存在的主机 "auth"。
+    // 对齐上游 browser_runtime.py:318-329。
+    if (uri.scheme == 'http' &&
+        uri.host.toLowerCase() == 'auth' &&
+        (uri.path == '//tauth.qq.com' || uri.path == '//tauth.qq.com/')) {
+      uri = Uri(
+        scheme: 'auth',
+        host: 'tauth.qq.com',
+        path: '/',
+        query: uri.query.isEmpty ? null : uri.query,
+        fragment: uri.fragment.isEmpty ? null : uri.fragment,
+      );
+    }
 
     // code flow
     if (uri.scheme == 'auth' &&
@@ -90,14 +122,14 @@ class YsdkQq {
       }),
     );
     final json = _decode(res.data, 'QQCodeLogin');
-    if ((json['code'] as num?)?.toInt() != 0) {
+    if (asInt(json['code']) != 0) {
       throw ProtocolException('QQCodeLogin', 'code != 0',
-          code: (json['code'] as num?)?.toInt(), raw: res.data);
+          code: asInt(json['code']), raw: res.data);
     }
     final data = (json['data'] as Map?)?.cast<String, dynamic>() ?? {};
-    if ((data['ret'] as num?)?.toInt() != 0) {
+    if (asInt(data['ret']) != 0) {
       throw ProtocolException('QQCodeLogin', 'data.ret != 0',
-          code: (data['ret'] as num?)?.toInt(), raw: res.data);
+          code: asInt(data['ret']), raw: res.data);
     }
     final atk = data['accessToken']?.toString();
     final openid = data['openID']?.toString();
@@ -108,7 +140,7 @@ class YsdkQq {
       atk: atk,
       openid: openid,
       payToken: data['payToken']?.toString(),
-      atkExpire: (data['expiresIn'] as num?)?.toInt() ?? 5184000,
+      atkExpire: asInt(data['expiresIn']) ?? 5184000,
       rtk: data['refreshToken']?.toString(),
       pf: pf ?? '',
       pfKey: pfkey ?? '',
@@ -148,9 +180,9 @@ class YsdkQq {
     final res = await dio.get<String>('https://ysdk.qq.com/auth/qq_verify_login',
         queryParameters: params);
     final json = _decode(res.data, 'qq_verify_login');
-    if ((json['ret'] as num?)?.toInt() != 0) {
+    if (asInt(json['ret']) != 0) {
       throw ProtocolException('qq_verify_login', 'ret != 0',
-          code: (json['ret'] as num?)?.toInt(), raw: res.data);
+          code: asInt(json['ret']), raw: res.data);
     }
     // 上游注释：该接口不返回 atk/openid/atk_expire，需用 QQ 原始 token 补全。
     final ttl = expiresIn ?? 7200;
@@ -161,7 +193,7 @@ class YsdkQq {
       atk: json['atk']?.toString() ?? accessToken,
       openid: json['openid']?.toString() ?? openid,
       payToken: json['pay_token']?.toString() ?? payToken,
-      atkExpire: (json['atk_expire'] as num?)?.toInt() ?? ttl,
+      atkExpire: asInt(json['atk_expire']) ?? ttl,
       rtk: json['rtk']?.toString(),
       pf: json['pf']?.toString() ?? '',
       pfKey: json['pfKey']?.toString() ?? '',
@@ -277,7 +309,7 @@ class MyappSession {
         rtk: json['rtk'] as String?,
         pf: json['pf'] as String? ?? '',
         pfKey: json['pfKey'] as String? ?? '',
-        atkExpire: (json['atk_expire'] as num?)?.toInt() ?? 0,
-        issuedAt: (json['issued_at'] as num?)?.toInt() ?? 0,
+        atkExpire: asInt(json['atk_expire']) ?? 0,
+        issuedAt: asInt(json['issued_at']) ?? 0,
       );
 }

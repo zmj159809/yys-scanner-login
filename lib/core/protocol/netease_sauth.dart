@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 
 import '../crypto/sign.dart';
 import '../device/device_profile.dart';
+import '../util/json_value.dart';
 import 'http.dart';
 
 /// 网易 UniSDK SAUTH：对齐上游 `channelUtils.buildSAUTH` / `postSignedData`。
@@ -87,8 +88,8 @@ class NeteaseSauth {
       throw ProtocolException(
         'uni_sauth',
         (json['status'] ?? json['error'] ?? '缺少 unisdk_login_json').toString(),
-        code: (json['code'] as num?)?.toInt(),
-        subcode: (json['subcode'] as num?)?.toInt(),
+        code: asInt(json['code']),
+        subcode: asInt(json['subcode']),
         raw: text,
       );
     }

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 
 import '../config/channel_config.dart';
+import '../util/json_value.dart';
 import 'http.dart';
 
 /// 二维码解析结果。
@@ -85,7 +86,7 @@ class NeteaseQr {
       'cv': versions.cv,
     };
     var json = await _getScan(params);
-    if ((json['code'] as num?)?.toInt() == 1424) {
+    if (asInt(json['code']) == 1424) {
       final longId = (json['game'] as Map?)?['id']?.toString();
       if (longId != null && longId.isNotEmpty) {
         params = {...params, 'game_id': longId};

@@ -5,6 +5,7 @@ import '../core/config/channel_config.dart';
 import '../core/protocol/http.dart';
 import '../core/protocol/netease_qr.dart';
 import '../core/protocol/ysdk_qq.dart';
+import '../core/util/json_value.dart';
 
 /// 扫码后的二次确认弹窗（防误扫）。
 ///
@@ -93,7 +94,7 @@ class _ConfirmLoginSheetState extends State<ConfirmLoginSheet> {
         uuid: widget.uuid,
         gameId: scanned.gameId,
       );
-      final code = (res['code'] as num?)?.toInt();
+      final code = asInt(res['code']);
       if (!mounted) return;
       setState(() {
         _running = false;

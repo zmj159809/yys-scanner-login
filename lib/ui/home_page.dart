@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../channels/impl/myapp_qq_adapter.dart';
 import '../channels/webview/qq_oauth_page.dart';
+import '../core/device/device_profile.dart';
 import '../core/protocol/netease_qr.dart';
 import '../core/protocol/netease_sauth.dart';
 import '../core/protocol/ysdk_qq.dart';
@@ -46,7 +47,11 @@ class _HomePageState extends ConsumerState<HomePage> {
       _message = null;
     });
     try {
-      final cb = await QqOAuthPage.open(context, adapter.loginUrl!);
+      final cb = await QqOAuthPage.open(
+        context,
+        adapter.loginUrl!,
+        qrHint: true,
+      );
       if (cb == null) {
         setState(() {
           _busy = false;
@@ -70,7 +75,8 @@ class _HomePageState extends ConsumerState<HomePage> {
         _session = session;
         _nickname = nick;
         _busy = false;
-        _message = '登录成功，凭据已存入 Keystore。';
+        final days = (session.atkExpire / 86400).toStringAsFixed(1);
+        _message = '登录成功，凭据已存入 Keystore（有效期约 $days 天）。';
       });
     } catch (e) {
       if (!mounted) return;
@@ -160,8 +166,14 @@ class _HomePageState extends ConsumerState<HomePage> {
                             ],
                             const SizedBox(height: 8),
                             Text(
-                              '设备 udid: ${device.value?.udid ?? '-'}（固定不变）',
+                              '设备 udid: ${device.value?.udid ?? '-'}',
                               style: const TextStyle(fontSize: 12),
+                            ),
+                            Text(
+                              device.value?.source == DeviceIdSource.androidId
+                                  ? '来源：设备固有 ANDROID_ID（卸载重装不变）'
+                                  : '来源：本机生成（重装可能变化）',
+                              style: TextStyle(fontSize: 11, color: cs.outline),
                             ),
                           ],
                         ),
@@ -170,8 +182,15 @@ class _HomePageState extends ConsumerState<HomePage> {
                     const SizedBox(height: 16),
                     FilledButton.icon(
                       onPressed: ready && !_busy ? _login : null,
-                      icon: const Icon(Icons.login),
-                      label: Text(_session == null ? '登录应用宝 QQ' : '重新登录应用宝 QQ'),
+                      icon: const Icon(Icons.qr_code_2),
+                      label: Text(_session == null
+                          ? '登录应用宝 QQ（扫码授权）'
+                          : '重新登录（扫码授权）'),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '仅支持扫码授权：本 App 不会要求你输入 QQ 账号密码。',
+                      style: TextStyle(fontSize: 12, color: cs.outline),
                     ),
                     const SizedBox(height: 12),
                     FilledButton.tonalIcon(

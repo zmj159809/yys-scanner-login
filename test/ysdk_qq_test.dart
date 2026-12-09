@@ -10,6 +10,23 @@ void main() {
       expect(u, contains('redirect_uri=auth://tauth.qq.com/'));
       expect(u, contains('response_type=code'));
     });
+
+    // 安全策略回归：默认只提供扫码授权，绝不渲染账密表单。
+    // 宿主 App 具备注入 JS / 读取 DOM 的能力，让用户在 WebView 里输 QQ 密码
+    // 属于不必要的凭据泄露面，本项目主动放弃该形态。
+    test('默认必须是扫码形态，不得出现账密表单', () {
+      final u = YsdkQq.oauthUrl('1105545164');
+      expect(u, contains('style=qr'));
+      expect(u.contains('display=mobile'), isFalse);
+    });
+
+    test('账密形态仅在显式 allowPasswordForm 时出现（UI 不暴露）', () {
+      final u = YsdkQq.oauthUrl('1105545164', allowPasswordForm: true);
+      expect(u, contains('display=mobile'));
+      expect(u.contains('style=qr'), isFalse);
+      // 拦截点不受展示形态影响
+      expect(u, contains('redirect_uri=auth://tauth.qq.com/'));
+    });
   });
 
   group('YsdkQq.parseCallback', () {
@@ -20,6 +37,25 @@ void main() {
       expect(c.code, 'ABC123');
       expect(c.pf, 'p');
       expect(c.pfkey, 'k');
+    });
+
+    // 上游 browser_runtime.py:318-329：QQ 可能返回 http://auth://tauth.qq.com/，
+    // Chromium 规范化为 http://auth//tauth.qq.com/，必须还原后再解析。
+    test('畸形回调 http://auth//tauth.qq.com/ 应被还原', () {
+      final c = YsdkQq.parseCallback(
+        'http://auth//tauth.qq.com/?code=ABC123&pf=p&pfkey=k',
+      );
+      expect(c, isNotNull);
+      expect(c!.isCodeFlow, isTrue);
+      expect(c.code, 'ABC123');
+      expect(c.pf, 'p');
+      expect(c.pfkey, 'k');
+    });
+
+    test('畸形回调无斜杠结尾也要认', () {
+      final c = YsdkQq.parseCallback('http://auth//tauth.qq.com?code=XYZ');
+      expect(c, isNotNull);
+      expect(c!.code, 'XYZ');
     });
 
     test('implicit flow: 参数在 fragment 而非 query', () {
