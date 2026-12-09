@@ -20,7 +20,7 @@
 | **二维码字符串格式** | ✅ **已实测确认**：明文 URL `.../qrcode/scan?uuid=<10位数字>`，不含 game_id |
 | `qrcode/scan` 链路 | ✅ **已实测通过**：返回 `game_alias=g37`、长 ID `aecflsysdmaaaag3-g-g37` |
 | **移动端方案可行性** | ✅ **已验证成立**，无需 PC 代理 / 改 hosts |
-| Flutter / JDK / Android SDK | ⛔ 本机均未安装 |
+| Flutter / JDK / Android SDK | ✅ **已装到 `D:\Android-dev`**，`flutter doctor` 全绿（见 Phase 0.5） |
 
 ### 两处对原计划的修正
 
@@ -195,8 +195,32 @@ flowchart LR
   文档与测试一律用脱敏/合成值。
 
 ### Phase 0.5：环境与仓库（新增，约半天）
-- 本机 **Flutter / Dart / JDK / Android SDK / adb 均未安装**，需先补齐工具链（约 10–15 GB）。
-  ✅ 实测 1 已出结论且方案成立，**现在可以放心安装工具链并进入 Phase 1**，不存在白装风险。
+- ✅ **工具链已安装完成（2026-12-09），全部位于 `D:\Android-dev`，C 盘零缓存**。
+  安装脚本：`tools/setup_android_dev.ps1`（分 `download` / `env` / `sdk` / `doctor` 四阶段，可重复执行）。
+
+  | 组件 | 版本 | 位置 |
+  | :-- | :-- | :-- |
+  | Flutter | 3.50.2 stable（Dart 3.14.2） | `D:\Android-dev\flutter` |
+  | JDK | Temurin 17.0.21.1+2 | `D:\Android-dev\jdk` |
+  | Android SDK | platform android-36 / build-tools 36.1.0 | `D:\Android-dev\android-sdk` |
+  | adb | 37.0.3 | `D:\Android-dev\android-sdk\platform-tools` |
+
+  `flutter doctor` **No issues found**，Android licenses 全部已接受。
+  国内镜像已生效：`FLUTTER_STORAGE_BASE_URL=storage.flutter-io.cn`、`PUB_HOSTED_URL=pub.flutter-io.cn`。
+
+  **缓存重定向（这是「不放 C 盘」的关键，缺一个就会漏）：**
+  `PUB_CACHE`→`pub-cache`、`GRADLE_USER_HOME`→`gradle`、`ANDROID_USER_HOME`→`android-home`
+  （后者管 adb 密钥与 AVD，默认在 `C:\Users\<user>\.android`，最容易被忽略）。
+  已核实 C 盘无 `.gradle` / `.pub-cache` / `Pub\Cache` 等新建目录。
+
+  **两个 Windows 专属坑（已在脚本中规避）：**
+  1. **包名必须用斜杠**：新版 `sdkmanager` 只是转发到 Android CLI 的废弃 shim，包名语法是
+     `platforms/android-36`，不是老式 `platforms;android-36`。而 `;` 在 Windows 上还会被
+     `cmd.exe`（`.bat` 的宿主）当分隔符拆开，导致 `Package platforms not found` 且**退出码仍为 0**。
+     脚本改为直接调原生 `android.exe`，并**校验 adb/android.jar/aapt2 真实产物**而非只看退出码。
+  2. **沙箱账号 ≠ 真实用户**：受限环境以 `codexsandboxoffline` 身份运行，其 `HKCU` 与真实用户
+     `zmj` 不同。写用户级环境变量必须在提权（真实用户）上下文执行，否则变量落不到真实用户，
+     新终端里 `flutter` 仍然不可用。核实时也要在真实用户上下文读注册表。
 - 二维码解码已验证可用 `zxing-cpp`（与 Flutter 侧 `flutter_zxing` 同源）。
   注意 **RGBA 透明底需先合成到白底**，否则透明区域会被当作黑色导致解码失败——
   这是实测中唯一踩到的坑，Dart 侧处理相册 PNG 时同样要注意。
