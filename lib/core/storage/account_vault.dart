@@ -14,7 +14,13 @@ class AccountVault {
             // flutter_secure_storage 11.x 的 AndroidOptions 默认已是
             // Keystore 包裹的 RSA-OAEP + AES-GCM，无需再指定旧的
             // encryptedSharedPreferences（该参数已移除）。
-            const FlutterSecureStorage(aOptions: AndroidOptions());
+            //
+            // **resetOnError 必须关掉**：它默认为 true，一旦读取/解密出错
+            // （系统升级、Keystore 密钥失效等）就会**静默删除全部凭据**。
+            // 对账号保管库来说，宁可报错让用户重登，也不能悄悄清空数据。
+            const FlutterSecureStorage(
+              aOptions: AndroidOptions(resetOnError: false),
+            );
 
   final FlutterSecureStorage _s;
 

@@ -80,6 +80,30 @@
 同样被 `cmd.exe` 拆开而失败（`Package ndk not found`）。已在
 `tools/setup_android_dev.ps1` 中预装 `ndk/28.2.13676358` 规避。
 
+### 数据保留策略（真机已验证）
+
+要求：**覆盖安装保留账号数据，只有卸载重装才清理。**
+
+| 场景 | 行为 | 验证方式 |
+| :-- | :-- | :-- |
+| `adb install -r` / 应用内更新 | **保留**账号与全部应用数据 | 真机写入标记文件 → 覆盖安装 → 标记仍在 |
+| 卸载后重装 | 清理（Keystore 密钥随卸载销毁） | Android 标准行为 |
+| 进程被杀 / 重启手机 | 保留 | 强制停止后重启，数据与 udid 均不变 |
+
+为兑现该策略做了两处加固：
+
+1. **`flutter_secure_storage` 的 `resetOnError` 必须设为 `false`**。
+   它默认 `true`，一旦读取/解密出错（系统升级、Keystore 密钥失效等）就会
+   **静默删除全部凭据** —— 这是「账号数据莫名消失」的真实隐患。
+   宁可报错让用户重登，也不能悄悄清空。见 `account_vault.dart`。
+2. **禁用云备份与换机迁移**：`android:allowBackup="false"` +
+   `res/xml/data_extraction_rules.xml` 排除 `cloud-backup` 与 `device-transfer`。
+   否则 Android 12+ 可能在卸载重装后自动恢复数据，与「卸载即清理」的预期不符；
+   同时也保证凭据**绝不离开本机**。此项不影响覆盖安装的数据保留。
+
+> udid 与此无关：它取自设备固有 `ANDROID_ID`，无论覆盖安装还是卸载重装都恒定
+> （真机实测 `bc0a574060250c6b` 多次一致）。
+
 ---
 
 ## 1. 目标与范围锁定
