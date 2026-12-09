@@ -1,0 +1,122 @@
+{
+  "_meta": {
+    "game": "阴阳师 (Onmyoji)",
+    "game_id": "g37",
+    "source": "KKeygen/idv-login assets/cloudRes.json",
+    "source_version": "v6.3.4-stable",
+    "source_last_modified": 1796042521,
+    "license": "GPL-3.0-or-later",
+    "note": "从上游 cloudRes.json 原样提取的 g37 渠道参数。log_key 为 uni_sauth 的 X-Client-Sign HMAC 密钥。",
+    "channel_count": 8,
+    "myapp_qq_note": "应用宝QQ 不是独立 g37 配置：它与 myapp 共用 login_channel=myapp，仅靠 uuid 前缀 qq- 区分（见 channelmgr.py:551-558）。"
+  },
+  "log_key": "67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf",
+  "endpoints": {
+    "uni_sauth": "https://mgbsdk.matrix.netease.com/g37/sdk/uni_sauth",
+    "qrcode_create_login": "https://service.mkey.163.com/mpay/api/qrcode/create_login",
+    "qrcode_scan": "https://service.mkey.163.com/mpay/api/qrcode/scan",
+    "qrcode_confirm_login": "https://service.mkey.163.com/mpay/api/qrcode/confirm_login"
+  },
+  "client_versions": {
+    "gv": "157",
+    "gvn": "1.5.80",
+    "cv": "a1.5.0"
+  },
+  "channels": [
+    {
+      "package_name": "com.netease.onmyoji.m4399",
+      "app_channel": "4399com",
+      "log_key": "67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf",
+      "game_id": "g37",
+      "4399com": {
+        "app_key": "114816",
+        "channel_id": "4399com",
+        "sdk_ver": "3.12.2"
+      },
+      "name": "4399账号",
+      "channel": "4399com"
+    },
+    {
+      "package_name": "com.netease.onmyoji.bili",
+      "app_channel": "bilibili_sdk",
+      "log_key": "67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf",
+      "game_id": "g37",
+      "bilibili_sdk": {
+        "bili_game_id": "166",
+        "app_key": "8dd76735d22d4191b4eefdc3152f79ac",
+        "sdk_ver": "5.9.6"
+      },
+      "name": "哔哩哔哩",
+      "channel": "bilibili_sdk"
+    },
+    {
+      "package_name": "com.netease.onmyoji.honor",
+      "app_channel": "honor_sdk",
+      "channel": "honor_sdk",
+      "game_id": "g37",
+      "name": "荣耀账号",
+      "log_key": "67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf",
+      "honor_sdk": {
+        "app_id": "104451104",
+        "cp_id": "109999802650",
+        "package_name": "com.netease.onmyoji.honor",
+        "sdk_ver": "2.0.14.301"
+      }
+    },
+    {
+      "package_name": "com.netease.onmyoji",
+      "app_channel": "huawei",
+      "log_key": "67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf",
+      "game_id": "g37",
+      "huawei": {
+        "cp_id": "900086000000106632",
+        "product_id": "9105163812218187441",
+        "client_id": "227877450401448000",
+        "client_secret": "060616328E7F76FD71BA6744B69243946FCA3E8716E4600E0459CCD5B671333C",
+        "app_id": "10531189",
+        "package_name": "com.netease.onmyoji.huawei",
+        "api_key": "CV6asp/nV0BCvrO5dipQ7mSvRcQEV1nyOWh30RcJoQwPjV9IuUWYOPaa1iASg2qE48w2TbeDg//PoBnpRLAtNRPa0U42"
+      },
+      "channel": "huawei",
+      "name": "华为账号"
+    },
+    {
+      "package_name": "com.tencent.tmgp.yys.zqb",
+      "app_channel": "myapp",
+      "log_key": "67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf",
+      "game_id": "g37",
+      "myapp": {
+        "wx_appid": "wx29b9e58996008b84",
+        "channel": "1105545164"
+      },
+      "channel": "myapp",
+      "name": "应用宝（微信）"
+    },
+    {
+      "package_name": "com.netease.onmyoji",
+      "app_channel": "nearme_vivo",
+      "log_key": "67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf",
+      "game_id": "g37",
+      "nearme_vivo": "com.netease.onmyoji.vivo",
+      "channel": "nearme_vivo",
+      "name": "vivo账号"
+    },
+    {
+      "package_name": "com.netease.onmyoji.nearme.gamecenter",
+      "app_channel": "oppo",
+      "log_key": "67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf",
+      "game_id": "g37",
+      "oppo": "com.netease.onmyoji.nearme.gamecenter",
+      "channel": "oppo"
+    },
+    {
+      "package_name": "com.netease.onmyoji",
+      "app_channel": "xiaomi_app",
+      "log_key": "67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf",
+      "game_id": "g37",
+      "xiaomi_app": "mi_2882303761517467169",
+      "channel": "xiaomi_app",
+      "name": "小米账号"
+    }
+  ]
+}

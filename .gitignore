@@ -1,0 +1,45 @@
+# uv / Python
+.uvcache/
+.uvpython/
+__pycache__/
+*.py[cod]
+.venv/
+
+# Flutter / Dart (Phase 1 起启用)
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+pubspec.lock
+*.g.dart
+
+# Android
+android/.gradle/
+android/local.properties
+android/app/release/
+*.keystore
+*.jks
+
+# iOS
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# 上游参考实现（GPLv3，单独克隆，不纳入本仓库）
+reference/
+idv-login-ref/
+
+# 本地凭据与设备指纹：严禁提交
+*.local.json
+secrets.*
+device_profile.json
+accounts.db

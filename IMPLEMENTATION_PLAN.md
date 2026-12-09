@@ -1,0 +1,220 @@
+# 阴阳师（YYS / `g37`）手机端多渠道 + 官服扫码登录工具 — 最终实现计划（Flutter + GPLv3）
+
+> 参考基准：`KKeygen/idv-login` @ commit `b3173de16b2f11012eb94a28fc69e0167a617e56`
+> 技术栈：**Flutter**（Android + iOS 一套代码） | 开源协议：**GNU GPLv3**
+> 分发方式：GitHub 开源源码（iOS 用户可自行 Xcode 编译或使用无 DRM `.ipa` 自签）+ GitHub Releases 发布 Android APK
+
+---
+
+## 0. 进展快照（2026-12-09 更新）
+
+> 协议基准与实测证据见 **`docs/PROTOCOL_g37.md`**；与本文冲突处以该文档为准。
+
+| 项 | 状态 |
+| :-- | :-- |
+| 参考实现 | 已克隆到仓库外 `../idv-login-ref`（GPLv3，只读参考，不入库） |
+| 渠道服协议 | ✅ **已完全掌握并线上验证通过**，无需抓包 |
+| `X-Client-Sign` / `log_key` | ✅ 已被网易线上服务接受（`tools/g37_probe.py`） |
+| g37 渠道配置 | ✅ 已提取到 `assets/game_channels_g37.json`（8 渠道） |
+| **官服 MPay** | ❌ **确认不可移植，已移出 v1**（见下） |
+| **二维码字符串格式** | ⛔ **未知，当前唯一关键路径阻塞项** |
+| Flutter / JDK / Android SDK | ⛔ 本机均未安装 |
+
+### 两处对原计划的修正
+
+**1）官服移出 v1。** 原计划设想「模拟 MPay 手机客户端」，但核对源码后发现参考项目的官服
+路径是 *桥接 Windows 原生 MPay 客户端的本地库* `*-g-<gameid>-64-mpay.db`，核心账号原语
+位于一个**仓库中不存在、需独立构建**的受限 Wasm 产物（`src/mpay_wasm.py`，靠 `abi==6` +
+`sha256` 清单校验加载）。手机上既没有这个 DB 可桥接，加密原语也不在源码里，**无法移植**。
+→ **v1 只做 8 条渠道服，不支持官服**；官服待有明确方案后单独立项。
+
+**2）`myapp_qq` 不是第 9 份云端配置。** `cloudRes.json` 中 g37 只有 8 个条目，没有 `myapp_qq`。
+`channelmgr.py:551-558` 说明 QQ 与微信持久化同一个 `login_channel=myapp`，仅靠 uuid 前缀
+`qq-` 区分，`myapp_qq` 只是一种导入选择。→ 应为「**8 份云端配置 + 9 个客户端适配器**」。
+
+---
+
+## 1. 目标与范围锁定
+
+1. **核心目标**：在手机上登录阴阳师 **官方服** 及 **全部已有渠道服**，直接扫描 PC 端 / 其他端游戏登录二维码完成确认，无需在手机安装游戏本体，也无需在 PC 端修改 `hosts` 或挂代理。
+2. **覆盖账号体系（v1 = 8 份云端配置 + 9 个客户端适配器，官服不在 v1）**：
+   - ~~**官方服（1 条）**：网易官方 MPay 手机客户端模拟~~ → **已移出 v1**，原因见 §0「两处对原计划的修正」。
+   - **已有 `g37` 配置的渠道服（8 份云端配置）**：
+     - Tier 1：B站（`bilibili_sdk`）、vivo（`nearme_vivo`）、华为（`huawei`）、荣耀（`honor_sdk`）
+     - Tier 2：小米（`xiaomi_app`）、4399（`4399com`）、应用宝微信（`myapp`）、应用宝 QQ（`myapp_qq`，**复用 `myapp` 的 g37 配置**）
+     - Tier 3：OPPO（`oppo`）
+     - 全部 8 个渠道共用同一 `log_key = 67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf`（已提取到 `assets/game_channels_g37.json`）
+     - 上游启动时强制校验的适配器集合（`channelmgr.py:532`）：`xiaomi_app`、`huawei`、`nearme_vivo`、`myapp`、`oppo`、`bilibili_sdk` —— 可作为 Flutter 侧 P0 优先级依据
+   - *(长尾扩展预留：九游 UC、360、百度、联想、果盘可通过热更新 JSON 补充 `g37` 参数后接入。)*
+
+---
+
+## 2. Flutter 技术选型（全开源 GPLv3 兼容）
+
+| 模块 | 选型 | 说明 |
+| :--- | :--- | :--- |
+| **UI 与状态管理** | Flutter + `flutter_riverpod` | 跨 Android / iOS 一套代码；Material 3 界面 |
+| **网络与加密** | `dio` + `pointycastle` / `crypto` + `protobuf` | 纯 Dart 实现 HMAC-SHA256、AES-ECB/CBC、RSA、DES-CBC、MD5 及 OPPO Protobuf3，**零闭源 `.aar`/`.so`** |
+| **WebView 容器** | `flutter_inappwebview` | 封装 Android `WebView` 与 iOS `WKWebView`；支持自定义 UA、`shouldOverrideUrlLoading` 拦截 `honorid://` / `auth://` / `http://auth//`、JS 注入与 Cookie 管理 |
+| **扫码与相册识码** | `flutter_zxing`（或 CameraX/AVFoundation + ZXing） | 全开源方案，避免闭源 MLKit 与 GPLv3 冲突；支持相机实时扫码 + 相册图片选图识码 |
+| **凭据安全存储** | `flutter_secure_storage` + 本地加密库 | 底层自动接入 Android Keystore 与 iOS Keychain；持久化固定设备指纹 |
+
+---
+
+## 3. 工程目录结构规划
+
+```text
+yys_scanner_login/
+├── LICENSE                          # GNU GPLv3（⏳ 待补）
+├── IMPLEMENTATION_PLAN.md           # ✅ 本文档
+├── .gitignore                       # ✅ 已建（排除参考实现 / 凭据 / 构建产物）
+├── docs/
+│   └── PROTOCOL_g37.md              # ✅ 已产出：g37 协议规格 + 实测证据（**移植基准**）
+├── tools/
+│   ├── g37_probe.py                 # ✅ 已产出：selftest / probe / qr / scan 四个子命令
+│   ├── netcheck.py                  # ✅ 已产出：网易域名 DNS/TCP/TLS 诊断
+│   └── netcheck2.py                 # ✅ 已产出：fake-IP 代理绕过可行性判定
+├── pubspec.yaml
+├── android/
+│   └── app/src/main/res/xml/
+│       └── network_security_config.xml  # 仅对小米/4399 明文 HTTP 域名放行
+├── ios/
+│   └── Runner/Info.plist                # NSExceptionDomains 最小化明文放行 + 相机/相册权限
+├── assets/
+│   └── game_channels_g37.json           # ✅ 已产出：从 idv-login cloudRes.json 提取的 g37 渠道参数与 log_key
+└── lib/
+    ├── main.dart
+    ├── core/
+    │   ├── config/                      # g37 渠道静态/热更新配置加载器
+    │   ├── crypto/                      # HMAC-SHA256, AES-ECB, DES-CBC, RSA, Protobuf 辅助
+    │   ├── device/                      # 持久化 DeviceProfile (udid/imei/model) 生成与存储
+    │   ├── protocol/
+    │   │   ├── netease_sauth.dart       # buildSAUTH + X-Client-Sign + /g37/sdk/uni_sauth
+    │   │   ├── netease_qr.dart          # 二维码解析 + qrcode/scan(含1424重试) + confirm_login
+    │   │   └── netease_mpay_official.dart # ❌ 已移出 v1（官服不可移植，见 §0）
+    │   └── storage/
+    │       └── account_vault.dart       # Keystore/Keychain 加密账号池 & 去重策略
+    ├── channels/
+    │   ├── channel_adapter.dart         # 统一接口: authenticate / refresh / subAccounts / buildSauth
+    │   ├── webview_bridge/
+    │   │   ├── unified_webview_page.dart # 统一 WebView 页面（Cookie 隔离 / Scheme 拦截 / DOM 读取）
+    │   │   └── oppo_jsbridge.dart       # OPPO HeytapNativeApi 注入 + 二次风控弹窗子 WebView
+    │   └── impl/
+    │       ├── official_mpay_adapter.dart  # ❌ 已移出 v1
+    │       ├── bilibili_adapter.dart
+    │       ├── vivo_adapter.dart
+    │       ├── huawei_adapter.dart
+    │       ├── honor_adapter.dart
+    │       ├── xiaomi_adapter.dart
+    │       ├── m4399_adapter.dart
+    │       ├── wechat_myapp_adapter.dart
+    │       ├── qq_myapp_adapter.dart
+    │       └── oppo_adapter.dart
+    └── ui/
+        ├── home_accounts_page.dart      # 已登录账号列表、Token 状态、切换子账号
+        ├── scanner_page.dart            # 相机扫码 + 相册导入二维码
+        ├── confirm_login_sheet.dart     # 扫码后二次确认弹窗（防误扫）
+        └── settings_security_page.dart  # 生物识别锁、渠道解绑/安全指引
+```
+
+---
+
+## 4. 核心架构与关键技术处理
+
+```mermaid
+flowchart LR
+    Scan["扫码 / 相册识码\n提取 uuid & game_id"] --> Pick["选择已登录账号\n(官服 / 渠道服)"]
+    Pick --> Check{"Token 是否过期?"}
+    Check -- 是 --> Refresh["静默刷新 / WebView 重登"]
+    Check -- 否 --> Branch{"账号类型"}
+    Refresh --> Branch
+    Branch -- "渠道服" --> Sauth["POST /g37/sdk/uni_sauth\n(HMAC-SHA256 X-Client-Sign)"]
+    Sauth --> QrScan["GET /mpay/api/qrcode/scan\n(1424 自动重试长 ID)"]
+    Branch -- "官方服 (MPay)" --> QrScan
+    QrScan --> Confirm["POST /mpay/api/qrcode/confirm_login\n(g37 SAUTH_STR 严格 URL 编码)"]
+```
+
+### 重点坑位规避清单
+1. **单机自扫码体验**：桌面端依赖二维码登录的渠道（华为、荣耀、B站、QQ），在手机端默认走 **WebView 密码/短信登录**；微信/QQ 若遇到仅支持扫码的场景，提供“保存二维码到相册”与外部跳转指引。
+2. **Android Cookie 隔离**：Android 的 `CookieManager` 为全局单例，打开任意渠道登录 WebView 前先清理（或按账号还原）Cookie；iOS 使用 `WKWebsiteDataStore.nonPersistent()`。
+3. **明文 HTTP 例外**：小米（`account.migc.g.mi.com`、`account.xiaomi.com`、`game.xiaomi.com`）与 4399（`m.4399api.com`）需在 Android `network_security_config.xml` 与 iOS `Info.plist` 中做**最小化域名放行**，其余请求严格校验 HTTPS 证书。
+4. **`g37` 专属兼容逻辑**：
+   - **华为**：`extra_data.sdk_info` 必须包含 `transtition_version: 1`、`openId`、`accessToken`；`SAUTH_STR` 做 URL 编码；支持多子账号切换。
+   - **OPPO**：`SAUTH_STR` 中 `sessionid` 必须 URL 编码（防 `+` 号变空格），而 `SAUTH_JSON` 保持原样；主 WebView 需支持 `HeytapNativeApi` 与风控二次验证子 WebView。
+   - **4399**：回调页 `/openapi/oauth-callback.html` 需在 `onPageFinished` 通过 JS 读取 `document.body.innerText`，并在刷新时保留初次获取的 `refresh_token`。
+
+---
+
+## 5. 账号安全守则、风控基线与开源合规（必读）
+
+> [!CAUTION]
+> **必须严格遵守 `idv-login` 账号安全保护指引！**
+> 原项目文档地址：[KKeygen/idv-login — 免扫码工具账号安全保护指引](https://github.com/KKeygen/idv-login/blob/main/docs/%E5%85%8D%E6%89%AB%E7%A0%81%E5%B7%A5%E5%85%B7%E8%B4%A6%E5%8F%B7%E5%AE%89%E5%85%A8%E4%BF%9D%E6%8A%A4%E6%8C%87%E5%BC%95.md)
+>
+> 本项目在 **产品设计（`settings_security_page.dart` 与首次启动弹窗）** 及 **用户使用规范** 上必须强制落实以下守则：
+> 1. **严禁在不信任的网络环境（如公共 Wi-Fi）下使用本工具。**
+> 2. **绝对不要轻易给主播、代肝、共号等陌生人扫码登录**：
+>    - 官服账号扫码相当于交出**该游戏角色的登录权限**；
+>    - 渠道服账号扫码/凭据泄露可能意味着对方获得**该渠道账号下所有游戏角色**的登录或处置权限，且**这些权限不一定会在你修改密码后立刻失效**！
+>    - 如确有必要短期托管，务必开启游戏**二级密码**，并**至多每 3 天上号检查一次**二级密码是否被申请撤销。
+> 3. **App 内置应急止损 / 踢设备方案**：必须在应用内 `settings_security_page.dart` 中完整收录并引导用户操作各渠道的“服务端踢下线 / 取消授权”急救流程（**仅在本地删除 App 账号记录无法使服务端凭据失效**）：
+>    - **OPPO**：OPPO 游戏中心移除其他设备 → 修改密码 → 退出账号并在真机游戏内退出切换账号 → 必要时自助冻结。
+>    - **华为**：华为应用市场开启双重验证 → 移除其他登录设备 → 改密 → **隐私中心取消对应游戏授权**。
+>    - **小米 QQ**：手机 QQ → 设置 → 隐私 → 授权管理 → 解除游戏授权。
+>    - **360**：登录 `https://i.360.cn/index/wap` 执行**退出登录**，使服务端 `Q`/`T` Cookie 立即失效。
+
+### 防风控与开源合规补充
+- **GPLv3 开源合规**：遵循 `KKeygen/idv-login` 的 GNU GPLv3 协议，源码全量开源，不链接闭源 `.aar`/`.so` SDK（不通过 App Store 分发，仅通过 GitHub 开源源码与无 DRM 安装包发布）。
+- **防风控基线**：首次安装生成并永久固定一套真实的 Android `DeviceProfile`（`is_emulator: 0`, `is_root: 0`）；按需刷新 Token（禁止后台静默轮询）；100% 本地零中转存储（Android Keystore / iOS Keychain）。
+
+---
+
+## 6. 分阶段实施路线
+
+### Phase 0：协议实测与抓包补齐（原估 2–3 天 → **协议部分已完成**）
+
+- ✅ **实测 2（原官服核心）已取消**：官服移出 v1，无需抓包。
+- ✅ **实测 3 的签名/端点部分已完成（2026-12-09）**：`tools/g37_probe.py` 已用假凭据打通
+  `uni_sauth` 并被线上服务接受，证明 `calcSign`、`log_key`、`CustomEncoder`、报文形状全部正确
+  （证据见 `docs/PROTOCOL_g37.md` §8.1）。**渠道服协议不需要抓包，直接读参考源码移植即可。**
+  顺带实测出 `sdk_version` 受服务端白名单校验（huawei 需 `6.8.0.300`，`2.2.2` 会被拒），
+  以及华为必须携带 `extra_data`。
+- ⛔ **实测 1 仍是关键路径，且只能由人工完成**：参考实现**从不解析二维码图像**——它跑在 PC 上
+  作为 mitmproxy 代理，直接拦截游戏客户端的 `/mpay/api/qrcode/create_login`，从**响应体**取
+  `uuid`、从**请求 query** 取 `game_id`（`mitm_addon.py:647-679`）。手机扫码方案拿到的只有
+  二维码图像编码的字符串，其格式在参考项目里**没有任何线索**。
+  → **需要一张真实的阴阳师 PC 端登录二维码截图（或解码后的原始字符串）**，执行
+  `python tools/g37_probe.py qr --qr "<原始字符串>"` 确认能否解析出 `uuid`。
+  若二维码内容加密或不含 `uuid`，整个移动端方案需要重排（改为手机端自行调 `create_login`
+  换取 uuid），因此这一步必须在投入 Flutter 工程之前完成。
+- ⏳ **实测 3 的端到端部分**（`scan` → `confirm_login` 真实登录一次）依赖实测 1 的 `uuid`
+  以及任一渠道的真实凭据，留到 Phase 1 初期用真机完成。
+
+### Phase 0.5：环境与仓库（新增，约半天）
+- 本机 **Flutter / Dart / JDK / Android SDK / adb 均未安装**，需先补齐工具链（约 10–15 GB）。
+  建议**在实测 1 出结论之后**再装，避免二维码方案不成立时白装。
+- 仓库已有 `.jj` + `.git`（colocated，**尚无任何提交**）。注意沙箱把 `.git` 挂成只读，
+  提交操作需要额外授权。首个提交建议包含：`LICENSE`(GPLv3)、`.gitignore`、
+  `IMPLEMENTATION_PLAN.md`、`docs/PROTOCOL_g37.md`、`assets/game_channels_g37.json`、`tools/`。
+- 参考实现放在仓库外（`../idv-login-ref`），`.gitignore` 已排除 `reference/` 与 `idv-login-ref/`，
+  **切勿把上游源码或其 `cloudRes.json` 整份提交进本仓库**（GPLv3 下需保留出处与协议声明，
+  我们只提取 g37 参数并在 `assets/game_channels_g37.json` 的 `_meta` 中标注来源）。
+
+### Phase 1：Flutter 工程骨架 + 扫码引擎 + Tier 1 渠道（2–3 周）
+- 初始化 Flutter 项目（GPLv3）、`DeviceProfile` 持久化、`AccountVault`（Keystore/Keychain）、`UnifiedWebViewPage`、相机+相册扫码页。
+- 完成 **Core Protocol Layer**（`uni_sauth`、`qrcode/scan`、`confirm_login`）——**可直接照 `docs/PROTOCOL_g37.md` 移植，无需再摸索**。
+  移植时务必带上三个已实测确认的细节：① 签名基于 `CustomEncoder` 处理**之后**的 body；
+  ② `sdk_version` 按渠道取自配置且受服务端白名单校验；③ `confirm_login` 的 `SAUTH_STR` 需 URL 编码（上游是裸拼接，是已知坑）。
+- **网络层必须处理 fake-IP 代理场景**：`mgbsdk.matrix.netease.com` / `service.mkey.163.com`
+  在开着 Clash/Surge 的机器上会 `getaddrinfo` 失败（见 `docs/PROTOCOL_g37.md` §9）。
+  建议 dio 自定义 resolver + 内置网易域名直连清单，并在设置页提示代理风险。
+- 落地 **B站、vivo、华为、荣耀**（~~官方服~~ 已移出 v1）。
+
+### Phase 2：Tier 2 & Tier 3 渠道全量补全（2–3 周）
+- 接入 **小米、4399、应用宝（微信 / QQ）**。
+- 接入 **OPPO**（`HeytapNativeApi` JSBridge + 二次验证弹窗 + Protobuf3 + 多子账号选择器）。
+
+### Phase 3：加固、测试与开源发布（1–2 周）
+- 补齐生物识别应用锁、Token 过期状态提示、应用内账号安全/解绑指引。
+- 编写协议层单元测试（`buildSAUTH`、HMAC-SHA256、AES/DES/RSA 加解密、QR URL 解析、OPPO `SAUTH_STR` 编码边界）。
+- 配置 GitHub Actions 自动构建 Android APK（及无签名/开源归档供 iOS 自编译），发布首个公开版本。
