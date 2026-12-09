@@ -1,0 +1,197 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../channels/impl/myapp_qq_adapter.dart';
+import '../core/config/channel_config.dart';
+import '../core/protocol/http.dart';
+import '../core/protocol/netease_qr.dart';
+import '../core/protocol/ysdk_qq.dart';
+
+/// 扫码后的二次确认弹窗（防误扫）。
+///
+/// **只有用户在这里明确确认，才会调用 confirm_login 真正登录。**
+class ConfirmLoginSheet extends StatefulWidget {
+  const ConfirmLoginSheet({
+    super.key,
+    required this.uuid,
+    required this.adapter,
+    required this.session,
+    required this.config,
+    required this.qr,
+    this.nickname,
+  });
+
+  final String uuid;
+  final MyappQqAdapter adapter;
+  final MyappSession session;
+  final ChannelConfig config;
+  final NeteaseQr qr;
+  final String? nickname;
+
+  static Future<bool?> show(
+    BuildContext context, {
+    required String uuid,
+    required MyappQqAdapter adapter,
+    required MyappSession session,
+    required ChannelConfig config,
+    required NeteaseQr qr,
+    String? nickname,
+  }) {
+    return showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => ConfirmLoginSheet(
+        uuid: uuid,
+        adapter: adapter,
+        session: session,
+        config: config,
+        qr: qr,
+        nickname: nickname,
+      ),
+    );
+  }
+
+  @override
+  State<ConfirmLoginSheet> createState() => _ConfirmLoginSheetState();
+}
+
+class _ConfirmLoginSheetState extends State<ConfirmLoginSheet> {
+  bool _running = false;
+  bool? _ok;
+  String _stage = '';
+  String? _error;
+
+  Future<void> _run() async {
+    setState(() {
+      _running = true;
+      _error = null;
+      _ok = null;
+    });
+    try {
+      setState(() => _stage = '换取 unisdk 登录数据 (uni_sauth)...');
+      final channelData = await widget.adapter.buildChannelData(
+        session: widget.session,
+        gameId: widget.config.gameId,
+        versions: widget.config.clientVersions,
+      );
+
+      setState(() => _stage = '扫码 (qrcode/scan)...');
+      final scanned = await widget.qr.scan(
+        uuid: widget.uuid,
+        channelName: widget.adapter.loginChannel,
+        gameId: widget.config.gameId,
+        versions: widget.config.clientVersions,
+      );
+      final game = (scanned.json['qrcode_info'] as Map?)?['game'] as Map?;
+      final alias = game?['game_alias']?.toString();
+      if (alias != null && alias != widget.config.gameId) {
+        throw ProtocolException('qrcode/scan', '二维码属于其它游戏: $alias');
+      }
+
+      setState(() => _stage = '确认登录 (confirm_login)...');
+      final res = await widget.qr.confirmLogin(
+        channelData: channelData,
+        uuid: widget.uuid,
+        gameId: scanned.gameId,
+      );
+      final code = (res['code'] as num?)?.toInt();
+      if (!mounted) return;
+      setState(() {
+        _running = false;
+        // 上游：返回空字典也算成功。
+        _ok = res.isEmpty || code == null || code == 200 || code == 0;
+        _stage = _ok! ? '登录成功，请回到 PC 端查看。' : '服务端返回失败';
+        if (!_ok!) _error = res.toString();
+      });
+    } on ProtocolException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _running = false;
+        _ok = false;
+        _stage = '失败于 ${e.stage}';
+        _error = e.looksLikeSignatureError
+            ? '${e.message}（疑似签名问题，请反馈）'
+            : e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _running = false;
+        _ok = false;
+        _stage = '失败';
+        _error = e.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final who = widget.nickname ?? widget.session.openid;
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 20, right: 20, top: 20,
+        bottom: 20 + MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('确认登录', style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 12),
+          Text('账号：$who（${widget.adapter.displayName}）'),
+          Text('二维码 uuid：${widget.uuid}'),
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: cs.errorContainer,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              '确认即把该游戏角色的登录权限交给出示二维码的一方。\n'
+              '不要给主播、代肝、共号等陌生人扫码；渠道服凭据泄露可能波及该渠道下所有游戏角色，'
+              '且改密后不一定立即失效。如确需短期托管，请开启游戏二级密码并至少每 3 天检查一次。',
+              style: TextStyle(color: cs.onErrorContainer, fontSize: 12),
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (_running) ...[
+            const LinearProgressIndicator(),
+            const SizedBox(height: 8),
+            Text(_stage),
+          ] else if (_ok != null) ...[
+            Text(_stage, style: TextStyle(color: _ok! ? cs.primary : cs.error)),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(_error!, style: TextStyle(color: cs.error, fontSize: 12)),
+              ),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(_ok),
+              child: const Text('关闭'),
+            ),
+          ] else ...[
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: const Text('取消'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _run,
+                    child: const Text('确认登录'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

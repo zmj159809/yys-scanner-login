@@ -1,0 +1,79 @@
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import '../protocol/ysdk_qq.dart';
+
+/// 账号凭据保管库。
+///
+/// 底层走 Android Keystore / iOS Keychain（`flutter_secure_storage`），
+/// 100% 本地、零中转。**严禁明文落盘或写入日志。**
+class AccountVault {
+  AccountVault({FlutterSecureStorage? storage})
+      : _s = storage ??
+            // flutter_secure_storage 11.x 的 AndroidOptions 默认已是
+            // Keystore 包裹的 RSA-OAEP + AES-GCM，无需再指定旧的
+            // encryptedSharedPreferences（该参数已移除）。
+            const FlutterSecureStorage(aOptions: AndroidOptions());
+
+  final FlutterSecureStorage _s;
+
+  static const _indexKey = 'vault.index';
+  static String _sessionKey(String adapterId, String openid) =>
+      'vault.$adapterId.$openid';
+
+  Future<List<String>> listAccountIds() async {
+    final raw = await _s.read(key: _indexKey);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      return (jsonDecode(raw) as List).cast<String>();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveSession({
+    required String adapterId,
+    required MyappSession session,
+    String? nickname,
+  }) async {
+    final id = '$adapterId:${session.openid}';
+    await _s.write(
+      key: _sessionKey(adapterId, session.openid),
+      value: jsonEncode({...session.toJson(), 'nickname': nickname}),
+    );
+    final ids = await listAccountIds();
+    if (!ids.contains(id)) {
+      ids.add(id);
+      await _s.write(key: _indexKey, value: jsonEncode(ids));
+    }
+  }
+
+  Future<({MyappSession session, String? nickname})?> loadSession({
+    required String adapterId,
+    required String openid,
+  }) async {
+    final raw = await _s.read(key: _sessionKey(adapterId, openid));
+    if (raw == null) return null;
+    try {
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      return (
+        session: MyappSession.fromJson(json),
+        nickname: json['nickname'] as String?,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 仅删除本地记录。
+  ///
+  /// **警告**：删本地记录**不会**让服务端凭据失效。要真正止损必须去渠道侧
+  /// 取消授权 / 踢设备（见 settings 安全指引与 IMPLEMENTATION_PLAN §5）。
+  Future<void> delete({required String adapterId, required String openid}) async {
+    await _s.delete(key: _sessionKey(adapterId, openid));
+    final id = '$adapterId:$openid';
+    final ids = (await listAccountIds())..remove(id);
+    await _s.write(key: _indexKey, value: jsonEncode(ids));
+  }
+}

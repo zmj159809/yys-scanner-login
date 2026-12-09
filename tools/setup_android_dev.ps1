@@ -27,7 +27,11 @@ param(
   # （platforms;android-36）。分号在 Windows 上还会被 cmd.exe 当分隔符拆开，
   # 导致 "Package platforms not found" —— 必须用斜杠。
   [string]$AndroidPlatform = "platforms/android-36",
-  [string]$AndroidBuildTools = "build-tools/36.1.0"
+  [string]$AndroidBuildTools = "build-tools/36.1.0",
+  # Flutter 3.50 模板要求的 NDK 版本。必须预装：Flutter/AGP 的自动安装会用
+  # 老式分号包名 ndk;28.2.13676358，在 Windows 上被 cmd.exe 拆开而失败
+  # （报 "Package ndk not found" + "Package 28.2.13676358 not found"）。
+  [string]$AndroidNdk = "ndk/28.2.13676358"
 )
 
 $ErrorActionPreference = "Stop"
@@ -164,7 +168,7 @@ function Stage-Sdk {
 
   $androidExe = Join-Path $cmdLatest "bin\android.exe"
   $sdkmanager = Join-Path $cmdLatest "bin\sdkmanager.bat"
-  $pkgs = @("platform-tools", $AndroidPlatform, $AndroidBuildTools)
+  $pkgs = @("platform-tools", $AndroidPlatform, $AndroidBuildTools, $AndroidNdk)
 
   Info "安装 $($pkgs -join ', ')"
   if (Test-Path -LiteralPath $androidExe) {
@@ -181,11 +185,12 @@ function Stage-Sdk {
   $checks = @(
     "platform-tools\adb.exe",
     (($AndroidPlatform -replace '/', '\') + "\android.jar"),
-    (($AndroidBuildTools -replace '/', '\') + "\aapt2.exe")
+    (($AndroidBuildTools -replace '/', '\') + "\aapt2.exe"),
+    (($AndroidNdk -replace '/', '\') + "\ndk-build.cmd")
   )
   $missing = @($checks | Where-Object { -not (Test-Path -LiteralPath (Join-Path $sdk $_)) })
   if ($missing.Count) { throw "SDK 组件缺失: $($missing -join ', ')" }
-  Ok "SDK 组件校验通过（adb / android.jar / aapt2 均就位）"
+  Ok "SDK 组件校验通过（adb / android.jar / aapt2 / ndk-build 均就位）"
   & (Join-Path $sdk "platform-tools\adb.exe") version | Select-Object -First 1 | Write-Host
 }
 

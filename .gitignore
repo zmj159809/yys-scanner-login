@@ -14,7 +14,7 @@ __pycache__/
 build/
 .flutter-plugins
 .flutter-plugins-dependencies
-pubspec.lock
+# 注意：本项目是应用而非库，pubspec.lock 必须提交以保证可复现构建。
 *.g.dart
 
 # Android

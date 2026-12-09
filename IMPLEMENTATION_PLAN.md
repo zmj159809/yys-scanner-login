@@ -34,6 +34,52 @@
 `channelmgr.py:551-558` 说明 QQ 与微信持久化同一个 `login_channel=myapp`，仅靠 uuid 前缀
 `qq-` 区分，`myapp_qq` 只是一种导入选择。→ 应为「**8 份云端配置 + 9 个客户端适配器**」。
 
+### Phase 1 进展：应用宝 QQ 首条渠道已打通（2026-12-09）
+
+选 QQ 而非微信作为第一条：**微信应用宝在参考实现里只有扫码登录**
+（`ysdk.qq.com/auth/wx_scan_code_login` → 微信 qrconnect 长轮询），单手机上必须
+「存二维码到相册 → 微信相册识码」，体验绕；**QQ 是 WebView OAuth**，可在 App 内直接登录。
+两者共用 `loginChannel = myapp`，差别只在 `extra_data` 与取 token 的方式。
+
+**已实现（`lib/`）**
+
+| 层 | 文件 | 说明 |
+| :-- | :-- | :-- |
+| 签名 | `core/crypto/sign.dart` | `calcSign` / `pyJsonEncode` / `customEncode` |
+| 配置 | `core/config/channel_config.dart` | 加载 `assets/game_channels_g37.json` |
+| 设备 | `core/device/device_profile.dart` | udid 持久固定，`is_emulator/is_root=0` |
+| 协议 | `core/protocol/netease_sauth.dart` | `buildSauth` + `uni_sauth` |
+| 协议 | `core/protocol/netease_qr.dart` | 二维码解析 + `scan`（含 1424）+ `confirm_login` |
+| 协议 | `core/protocol/ysdk_qq.dart` | OAuth URL / 回调双流程 / `QQCodeLogin` / `qq_verify_login` |
+| 解码 | `core/qr/qr_image_decoder.dart` | 纯 Dart zxing2，透明底合成白底 |
+| 存储 | `core/storage/account_vault.dart` | Keystore/Keychain |
+| 渠道 | `channels/impl/myapp_qq_adapter.dart` | `extra_data`(login_type=2) + `SAUTH_STR/JSON` |
+| UI | `channels/webview/qq_oauth_page.dart`、`ui/*` | 登录 / 取码 / **二次确认弹窗** |
+
+**验证状态**
+
+- `flutter analyze`：**No issues found**
+- `flutter test`：**32/32 通过**，其中签名与 JSON 转义用 **Python 侧黄金向量**做跨语言比对，
+  证明 Dart 移植与已线上验证的实现逐字节等价
+- `flutter build apk --debug`：**成功**，产物 165.4 MB
+- ⏳ **真机 `confirm_login` 未验证**：需真实 QQ 应用宝账号 + 一张新鲜二维码，
+  且该步会真正登录，必须在 App 内二次确认后由用户执行
+
+**三处对原计划技术选型的偏离（均有实测理由）**
+
+1. **`webview_flutter` 取代 `flutter_inappwebview`**：后者 android 实现 1.1.3 仍调用
+   `getDefaultProguardFile('proguard-android.txt')`，该 API 在 Flutter 3.50 模板自带的
+   **AGP 9.3.1** 中已被移除，构建直接失败；且 6.1.5 已是最新版，无可升级的修复版本。
+   官方 `webview_flutter` 的 `onNavigationRequest` 同样能拦 `auth://`。
+2. **纯 Dart `zxing2` 取代 `flutter_zxing`**：避免原生 NDK 依赖与闭源 MLKit（GPLv3 冲突），
+   构建更简单，且已实测能解出带头像 logo 的二维码。
+3. **首版取码走「相册选图 + 手动粘贴」，相机实时扫码延后**：足以打通端到端，
+   避免为首条渠道引入相机权限与原生依赖。`scanner_page.dart` 已留好扩展位。
+
+**另一个 Windows 坑**：Flutter/AGP 自动安装 NDK 时用老式分号包名 `ndk;28.2.13676358`，
+同样被 `cmd.exe` 拆开而失败（`Package ndk not found`）。已在
+`tools/setup_android_dev.ps1` 中预装 `ndk/28.2.13676358` 规避。
+
 ---
 
 ## 1. 目标与范围锁定
