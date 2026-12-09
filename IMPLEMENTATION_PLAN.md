@@ -17,7 +17,9 @@
 | `X-Client-Sign` / `log_key` | ✅ 已被网易线上服务接受（`tools/g37_probe.py`） |
 | g37 渠道配置 | ✅ 已提取到 `assets/game_channels_g37.json`（8 渠道） |
 | **官服 MPay** | ❌ **确认不可移植，已移出 v1**（见下） |
-| **二维码字符串格式** | ⛔ **未知，当前唯一关键路径阻塞项** |
+| **二维码字符串格式** | ✅ **已实测确认**：明文 URL `.../qrcode/scan?uuid=<10位数字>`，不含 game_id |
+| `qrcode/scan` 链路 | ✅ **已实测通过**：返回 `game_alias=g37`、长 ID `aecflsysdmaaaag3-g-g37` |
+| **移动端方案可行性** | ✅ **已验证成立**，无需 PC 代理 / 改 hosts |
 | Flutter / JDK / Android SDK | ⛔ 本机均未安装 |
 
 ### 两处对原计划的修正
@@ -179,20 +181,25 @@ flowchart LR
   （证据见 `docs/PROTOCOL_g37.md` §8.1）。**渠道服协议不需要抓包，直接读参考源码移植即可。**
   顺带实测出 `sdk_version` 受服务端白名单校验（huawei 需 `6.8.0.300`，`2.2.2` 会被拒），
   以及华为必须携带 `extra_data`。
-- ⛔ **实测 1 仍是关键路径，且只能由人工完成**：参考实现**从不解析二维码图像**——它跑在 PC 上
-  作为 mitmproxy 代理，直接拦截游戏客户端的 `/mpay/api/qrcode/create_login`，从**响应体**取
-  `uuid`、从**请求 query** 取 `game_id`（`mitm_addon.py:647-679`）。手机扫码方案拿到的只有
-  二维码图像编码的字符串，其格式在参考项目里**没有任何线索**。
-  → **需要一张真实的阴阳师 PC 端登录二维码截图（或解码后的原始字符串）**，执行
-  `python tools/g37_probe.py qr --qr "<原始字符串>"` 确认能否解析出 `uuid`。
-  若二维码内容加密或不含 `uuid`，整个移动端方案需要重排（改为手机端自行调 `create_login`
-  换取 uuid），因此这一步必须在投入 Flutter 工程之前完成。
-- ⏳ **实测 3 的端到端部分**（`scan` → `confirm_login` 真实登录一次）依赖实测 1 的 `uuid`
-  以及任一渠道的真实凭据，留到 Phase 1 初期用真机完成。
+- ✅ **实测 1 已完成（2026-12-09，用真实 PC 端二维码）**：二维码内容为**明文 URL**
+  `https://service.mkey.163.com/mpay/api/qrcode/scan?uuid=<10位纯数字>`，未加密、未 base64。
+  解析正则已固化到 `tools/g37_probe.py` 的 `QR_URL_RE`。
+  **二维码不含 `game_id`**，但 `qrcode/scan` 响应会返回 `game_alias=g37` 与长 ID
+  `aecflsysdmaaaag3-g-g37`，缺口已补齐。中心头像 logo 不影响解码（EC 等级 M）。
+- ✅ **`scan` 链路已实测通过**：HTTP 200，`qrcode_channel_name=桌面模拟器`，`action=1`。
+  **移动端方案确认成立，且不需要在 PC 上装代理或改 hosts** —— 立项核心目标达成。
+  详见 `docs/PROTOCOL_g37.md` §5。
+- ⏳ **仅剩 `confirm_login` 真机登录未验证**：需任一渠道的真实凭据，且**会真正登录账号**，
+  必须经用户二次确认后在 Phase 1 初期用真机完成。本次实测只调了 `scan`，未调 `confirm_login`。
+- 🔒 **凭据卫生**：`uuid` 是一次性登录凭据，不得入日志、不得提交进仓库；
+  文档与测试一律用脱敏/合成值。
 
 ### Phase 0.5：环境与仓库（新增，约半天）
 - 本机 **Flutter / Dart / JDK / Android SDK / adb 均未安装**，需先补齐工具链（约 10–15 GB）。
-  建议**在实测 1 出结论之后**再装，避免二维码方案不成立时白装。
+  ✅ 实测 1 已出结论且方案成立，**现在可以放心安装工具链并进入 Phase 1**，不存在白装风险。
+- 二维码解码已验证可用 `zxing-cpp`（与 Flutter 侧 `flutter_zxing` 同源）。
+  注意 **RGBA 透明底需先合成到白底**，否则透明区域会被当作黑色导致解码失败——
+  这是实测中唯一踩到的坑，Dart 侧处理相册 PNG 时同样要注意。
 - 仓库已有 `.jj` + `.git`（colocated，**尚无任何提交**）。注意沙箱把 `.git` 挂成只读，
   提交操作需要额外授权。首个提交建议包含：`LICENSE`(GPLv3)、`.gitignore`、
   `IMPLEMENTATION_PLAN.md`、`docs/PROTOCOL_g37.md`、`assets/game_channels_g37.json`、`tools/`。

@@ -54,6 +54,15 @@ ANDROID_UA = "Dalvik/2.1.0 (Linux; U; Android 12; M2102K1AC Build/V417IR)"
 
 GV, GVN, CV = "157", "1.5.80", "a1.5.0"
 
+# 实测确认（2026-12-09）：阴阳师 PC「桌面模拟器」客户端的登录二维码内容为明文 URL，
+# 形如 https://service.mkey.163.com/mpay/api/qrcode/scan?uuid=<10位数字>
+# 二维码本身**不含 game_id**；game_id 由 qrcode/scan 响应的 qrcode_info.game 提供。
+QR_HOST = "service.mkey.163.com"
+QR_PATH = "/mpay/api/qrcode/scan"
+QR_URL_RE = re.compile(
+    r"^https://service\.mkey\.163\.com/mpay/api/qrcode/scan\?uuid=(\d+)$"
+)
+
 
 # --------------------------------------------------------------------------
 # 1. 签名：channelUtils.get_sign_src / calcSign 的逐行移植
@@ -308,13 +317,35 @@ def confirm_login(channel_data: dict, scanner_uuid: str, game_id: str) -> tuple[
 # 4. 二维码解析（实测 1：格式未知，此处做容错探测）
 # --------------------------------------------------------------------------
 def parse_qr(raw: str) -> dict:
-    """参考实现并不解析二维码图片——它用 mitmproxy 拦截 PC 客户端的
-    /mpay/api/qrcode/create_login 响应，直接取 data["uuid"]，game_id 取自请求 query。
-    移动端必须改为解析二维码图像内容，因此原始字符串格式需要实测确认。
-    这里对各种可能形态做容错提取。
+    """解析二维码原始字符串，提取 scanner uuid。
+
+    已实测确认（2026-12-09，PC「桌面模拟器」客户端）：内容为明文 URL
+        https://service.mkey.163.com/mpay/api/qrcode/scan?uuid=<10位数字>
+    **不含 game_id**——game_id 由后续 qrcode/scan 响应的 qrcode_info.game 提供
+    （短 ID `g37`，长 ID 形如 `aecflsysdmaaaag3-g-g37`）。
+
+    注意：参考实现 idv-login 并不解析图像，它用 mitmproxy 拦截 PC 客户端的
+    create_login 响应直接取 uuid；移动端必须走这里的图像内容解析路径。
+    对非标准形态保留容错提取，便于发现格式变化。
     """
     out: dict[str, Any] = {"raw": raw, "len": len(raw)}
     text = raw.strip()
+
+    strict = QR_URL_RE.match(text)
+    if strict:
+        out.update({
+            "form": "url",
+            "strict_match": True,
+            "scheme": "https",
+            "host": QR_HOST,
+            "path": QR_PATH,
+            "query": {"uuid": strict.group(1)},
+            "uuid": strict.group(1),
+            "uuid_digits": len(strict.group(1)),
+            "game_id_source": "qrcode/scan 响应的 qrcode_info.game（二维码本身不含）",
+        })
+        return out
+    out["strict_match"] = False
 
     try:
         j = json.loads(text)
@@ -444,6 +475,28 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     print(f"    urlencoded = {urllib.parse.urlencode(merged)}")
     print("    -> OPPO/含 '+' 的 sessionid 需按渠道单独决定是否编码（计划 §4 坑位 4）")
 
+    # I. 二维码解析：实测确认的标准形态（此处用合成 uuid，不含真实凭据）
+    sample = "https://service.mkey.163.com/mpay/api/qrcode/scan?uuid=1234567890"
+    pr = parse_qr(sample)
+    ok8 = pr.get("strict_match") is True and pr.get("uuid") == "1234567890"
+    print(f"\n[I] QR 标准形态解析        : {'PASS' if ok8 else 'FAIL'}")
+    print(f"    uuid={pr.get('uuid')} strict={pr.get('strict_match')}")
+    if not ok8:
+        failures.append("I")
+
+    # I2. 非标准形态应被标记出来，而不是静默当成正常
+    odd = parse_qr("https://evil.example.com/mpay/api/qrcode/scan?uuid=1234567890")
+    ok9 = odd.get("strict_match") is False
+    print(f"[I2] 异常 host 被标记       : {'PASS' if ok9 else 'FAIL'}")
+    if not ok9:
+        failures.append("I2")
+
+    # I3. 二维码不含 game_id 是预期行为（由 scan 响应提供）
+    ok10 = "game_id" not in pr
+    print(f"[I3] QR 不含 game_id（预期）: {'PASS' if ok10 else 'FAIL'}")
+    if not ok10:
+        failures.append("I3")
+
     print("\n" + "=" * 72)
     if failures:
         print(f"SELFTEST 失败项: {failures}")
@@ -511,11 +564,17 @@ def cmd_qr(args: argparse.Namespace) -> int:
     print("\n--- 判读 ---")
     if "uuid" in result:
         print(f">> 提取到 uuid = {result['uuid']}")
-        print(f">> game_id    = {result.get('game_id', '(未提取到，需人工确认)')}")
-        print(">> 可据此固定 Dart 侧解析正则，并直接用该 uuid 跑 --scan。")
+        if result.get("strict_match"):
+            print(">> 与实测确认的标准格式完全一致（明文 URL + 纯数字 uuid）。")
+            print(">> 二维码不含 game_id 属正常：由 qrcode/scan 响应返回 game_alias=g37 与长 ID。")
+        else:
+            print("!! 格式与实测标准形态不同，请人工核对（客户端可能改版）。")
+        print(f">> 下一步：g37_probe.py --fix-dns scan --uuid {result['uuid']}")
+        print(">> 注意：scan 只标记「已扫码」，不会登录；confirm_login 才会真正登录。")
     else:
-        print("!! 未能自动提取 uuid。请把上面的原始内容贴出来人工分析：")
-        print("   阴阳师 PC 端二维码可能是加密/编码后的串，需先解码。")
+        print("!! 未能自动提取 uuid。请人工分析上面的原始内容：")
+        print("   实测标准形态为 https://service.mkey.163.com/mpay/api/qrcode/scan?uuid=<数字>")
+        print("   若偏离该形态，说明客户端改版或这不是网易登录二维码。")
     return 0
 
 

@@ -11,7 +11,9 @@
 | 渠道服（8 条）协议 | **已完全掌握**，源码可直接移植，无需抓包 |
 | `X-Client-Sign` 签名算法 | **已验证**（selftest A–E 全通过） |
 | g37 `log_key` | **已取得**，8 个渠道共用同一个 |
-| 二维码原始字符串格式 | **未知，最高优先级阻塞项**（见 §5） |
+| 二维码原始字符串格式 | ✅ **已实测确认**：明文 URL + 10 位数字 uuid（见 §5） |
+| `qrcode/scan` 链路 | ✅ **已实测通过**，返回 `game_alias=g37` / 长 ID（见 §5.2） |
+| `confirm_login` 真机登录 | ⏳ 需真实渠道凭据，留到 Phase 1（会真正登录，须二次确认） |
 | 官服 MPay | **不可移植**，已决定移出 v1（见 §6） |
 
 ## 1. 端点清单
@@ -133,32 +135,87 @@ realname   = {"realname_type":0,"age":22}
 > 这正是计划 §4「OPPO `SAUTH_STR` 必须 URL 编码」坑位的根源。
 > Flutter 侧应默认 `Uri.encodeQueryComponent`，并对 OPPO 单独回归验证。
 
-## 5. ⚠️ 最高优先级阻塞项：二维码格式未知
+## 5. ✅ 二维码格式：已实测确认（原最高优先级阻塞项，已解除）
 
-参考实现**从不解析二维码图像**。它跑在 PC 上作为 mitmproxy 代理，直接拦截
-游戏客户端自己的 `create_login` 请求，从**响应体**里取 `uuid`、从**请求 query** 里取
-`game_id`（`mitm_addon.py:647-679`）：
+**2026-12-09 用真实阴阳师 PC 端二维码实测完成。移动端方案成立。**
 
-```python
-qr_data = {"uuid": data["uuid"], "game_id": query.get("game_id")}
-```
+### 5.1 二维码内容 = 明文 URL
 
-而本项目是**手机扫 PC 屏幕上的二维码**，拿到的只有二维码图像编码的那串字符。
-这串字符是否明文含 `uuid` 与 `game_id`、是否为 URL、是否经过加密或 base64，
-**在参考项目里找不到任何线索，必须实测**。
-
-因此计划中的「Phase 0 实测 1」不是可选项，而是整个移动端方案成立与否的前提：
-
-- 若二维码明文可解析出 `uuid` → 方案成立，直接进 Phase 1；
-- 若二维码内容加密/不含 `uuid` → 需要另找入口（例如手机端自行调 `create_login`
-  换取 uuid，再让 PC 端展示），架构要重排。
-
-**需要人工提供：一张真实的阴阳师 PC 端登录二维码截图，或其解码后的原始字符串。**
-拿到后执行：
+解码真实二维码（182×182 PNG，中心带头像 logo，EC 等级 **M**）得到：
 
 ```
-python tools/g37_probe.py qr --qr "<原始字符串>"
+https://service.mkey.163.com/mpay/api/qrcode/scan?uuid=<10位纯数字>
 ```
+
+- **明文，未加密、未 base64**，可直接用正则提取。
+- `uuid` 为 **10 位纯数字**（实测样本 `16XXXXXXXX`，已脱敏；一次性、很快失效）。
+- **二维码本身不含 `game_id`** —— 这不是缺陷，见 §5.2。
+- 二维码指向的正是 `qrcode/scan` 端点本身，即「扫码」动作的语义就是调这个 GET。
+
+Dart 侧解析正则（已固化到 `tools/g37_probe.py` 的 `QR_URL_RE`）：
+
+```
+^https://service\.mkey\.163\.com/mpay/api/qrcode/scan\?uuid=(\d+)$
+```
+
+> 中心 logo 遮挡不影响解码：EC 等级 M 的纠错足以覆盖。实测用 `zxing-cpp`
+> 把 RGBA 透明底合成到白底后**一次命中**，无需放大或二值化。
+> Flutter 侧 `flutter_zxing` 同源，预期同样可直接解码；
+> 但仍建议保留「相册选图 + 放大/灰度」兜底路径。
+
+### 5.2 game_id 由 scan 响应提供（缺口已补齐）
+
+用该 uuid 调 `GET qrcode/scan?uuid=...&login_channel=huawei&app_channel=huawei&pay_channel=huawei&game_id=g37&gv=157&gvn=1.5.80&cv=a1.5.0`
+返回 **HTTP 200**：
+
+```json
+{
+  "qrcode_info": {
+    "action": 1,
+    "uuid": "16XXXXXXXX",
+    "game": {
+      "game_alias": "g37",
+      "name": "阴阳师",
+      "qrcode_channel_name": "桌面模拟器",
+      "id": "aecflsysdmaaaag3-g-g37",
+      "web_token_persist": 1,
+      "web_token_persist_3party": 0
+    }
+  }
+}
+```
+
+关键结论：
+
+| 事实 | 对实现的意义 |
+| :-- | :-- |
+| `game_alias = g37`、`name = 阴阳师` | **确认这张码就是阴阳师**，渠道参数选对了 |
+| `id = aecflsysdmaaaag3-g-g37` | 发烧平台**长 ID**；`getShortGameId()` 取 `-` 后最后一段即 `g37` |
+| `qrcode_channel_name = 桌面模拟器` | PC 端是网易**桌面模拟器**客户端，正是参考项目支持的场景 |
+| `action = 1` | 已扫码、待确认状态 |
+| 传 `game_id=g37` 直接 200，**未触发 1424** | 短 ID 可用；1424 重试仍是必要兜底（见 §4.1） |
+| `web_token_persist = 1` | 与上游 mitm 改写 PC 配置的行为一致 |
+
+因此 **`uuid` 来自二维码、`game_id` 来自 scan 响应**，两者合起来才够 `confirm_login` 用。
+这也解释了为什么参考实现能从 mitm 里同时拿到两者——它拦的是 `create_login`，
+而我们从图像只拿到 `uuid`，剩下的由 scan 补齐。**信息量等价，路径不同但可行。**
+
+### 5.3 与参考实现的路径差异（务必理解）
+
+参考实现 idv-login **从不解析二维码图像**：它作为 mitmproxy 代理拦截 PC 客户端的
+`create_login`，从响应体取 `uuid`、从请求 query 取 `game_id`（`mitm_addon.py:647-679`）。
+
+本项目走的是**真正的扫码路径**：图像 → 明文 URL → `uuid` → `scan` → `game_id`。
+**已验证这条路完全走通，且不需要在 PC 上装代理或改 hosts** —— 这正是立项的核心目标。
+
+### 5.4 安全边界
+
+- `scan` 只把二维码标记为「已扫码」，**不会登录任何账号**。
+- **`confirm_login` 才会真正登录**，必须携带真实渠道凭据，且应经用户二次确认
+  （对应计划里的 `confirm_login_sheet.dart` 防误扫弹窗）。
+- 本次实测**只调用了 `scan`，没有调用 `confirm_login`**。
+- `uuid` 属一次性登录凭据，**不得写入日志、不得提交进仓库**；
+  本文档与测试用例一律使用脱敏/合成值。
 
 ## 6. 官服 MPay：不可移植，已移出 v1
 
@@ -214,10 +271,11 @@ python tools/g37_probe.py qr --qr "<原始字符串>"
 
 | 步骤 | 命令 | 状态 |
 | :-- | :-- | :-- |
-| 签名 / 报文离线自检 | `g37_probe.py selftest` | ✅ 全部通过（A–G） |
+| 签名 / 报文离线自检 | `g37_probe.py selftest` | ✅ 全部通过（A–G、I–I3，共 11 项） |
 | log_key 与端点联网验证 | `g37_probe.py --fix-dns probe` | ✅ **已通过**（见 §8.1） |
-| 二维码格式实测 | `g37_probe.py qr --qr "<串>"` | ⛔ **待人工提供真实二维码**（§5，关键路径） |
-| scan / confirm 链路 | `g37_probe.py scan --uuid <uuid>` | ⛔ 依赖上一步 |
+| 二维码格式实测 | `g37_probe.py qr --qr "<串>"` | ✅ **已确认**（见 §5.1） |
+| `qrcode/scan` 链路 | `g37_probe.py --fix-dns scan --uuid <uuid>` | ✅ **已通过**（见 §5.2） |
+| `confirm_login` 真机登录 | 需真实渠道凭据 | ⏳ Phase 1，会真正登录，须用户二次确认 |
 
 `probe` 的判读逻辑：用**假 `sessionid`** 发一次 uni_sauth。
 若返回签名类错误，说明 `calcSign` 或 `log_key` 有问题；

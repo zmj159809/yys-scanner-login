@@ -1,3 +1,6 @@
+# 临时工作区：数据库副本、二维码原图、一次性 uuid 等，严禁提交
+.scratch/
+
 # uv / Python
 .uvcache/
 .uvpython/
