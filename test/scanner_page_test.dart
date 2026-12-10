@@ -4,12 +4,21 @@ import 'package:yys_scanner_login/ui/scanner_page.dart';
 
 void main() {
   testWidgets(
-    'ScannerPage shows camera and gallery actions without manual paste UI',
+    'ScannerPage shows live QR scanning and gallery import without manual paste UI',
     (tester) async {
       await tester.pumpWidget(const MaterialApp(home: ScannerPage()));
       await tester.pumpAndSettle();
 
-      expect(find.text('打开相机拍照识别'), findsOneWidget);
+      expect(find.text('将 PC 端二维码放入取景框'), findsOneWidget);
+      expect(find.textContaining('相机预览会自动识别'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('从相册选择二维码'),
+        250,
+        scrollable: find.descendant(
+          of: find.byType(Scaffold),
+          matching: find.byType(Scrollable),
+        ),
+      );
       expect(find.text('从相册选择二维码'), findsOneWidget);
 
       expect(find.byType(TextField), findsNothing);

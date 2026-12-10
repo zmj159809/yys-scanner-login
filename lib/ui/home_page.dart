@@ -234,7 +234,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     try {
       final result = await OfficialLoginPage.open(context, adapter: adapter);
       if (result == null || !mounted) return;
-      await ref
+      final saved = await ref
           .read(vaultProvider)
           .saveSession(
             adapterId: adapter.adapterId,
@@ -243,7 +243,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           );
       if (!mounted) return;
       setState(() {
-        _promoteLocalAccount(adapter.adapterId, result);
+        _promoteLocalAccount(adapter.adapterId, saved);
         _message = '官方服登录成功，凭据已存入 Keystore。';
         _messageIsError = false;
       });
@@ -289,8 +289,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         openid: session.openid,
       );
       if (!mounted) return;
-      final saved = (session: session, nickname: nick);
-      await ref
+      final saved = await ref
           .read(vaultProvider)
           .saveSession(
             adapterId: adapter.adapterId,
@@ -330,7 +329,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         login: BilibiliLogin(ref.read(dioProvider)),
       );
       if (result == null || !mounted) return;
-      await ref
+      final saved = await ref
           .read(vaultProvider)
           .saveSession(
             adapterId: adapter.adapterId,
@@ -339,7 +338,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           );
       if (!mounted) return;
       setState(() {
-        _promoteLocalAccount(adapter.adapterId, result);
+        _promoteLocalAccount(adapter.adapterId, saved);
         _message = '哔哩哔哩登录成功，凭据已存入 Keystore。';
         _messageIsError = false;
       });
@@ -382,6 +381,70 @@ class _HomePageState extends ConsumerState<HomePage> {
           _messageIsError = true;
         });
       }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _renameAccount(SavedSession target) async {
+    if (_busy) return;
+    final adapterId = _activeAdapterId;
+    var name = target.customName ?? '';
+    final submittedName = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('修改账号名称'),
+        scrollable: true,
+        content: TextFormField(
+          initialValue: name,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          decoration: const InputDecoration(
+            labelText: '自定义名称',
+            helperText: '留空可恢复默认名称',
+          ),
+          onChanged: (value) => name = value,
+          onFieldSubmitted: (value) => Navigator.of(context).pop(value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(name),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (submittedName == null || !mounted || _busy) return;
+
+    setState(() {
+      _busy = true;
+      _message = null;
+      _messageIsError = false;
+    });
+    try {
+      final saved = await ref
+          .read(vaultProvider)
+          .setCustomName(
+            adapterId: adapterId,
+            openid: target.session.openid,
+            name: submittedName,
+          );
+      if (!mounted) return;
+      final accounts = _accountsByChannel[adapterId]!;
+      final index = accounts.indexWhere(
+        (item) => item.session.openid == target.session.openid,
+      );
+      if (index >= 0) setState(() => accounts[index] = saved);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _message = '保存账号名称失败，请重试。';
+        _messageIsError = true;
+      });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -471,11 +534,13 @@ class _HomePageState extends ConsumerState<HomePage> {
       session: account.session,
       config: config,
       qr: NeteaseQr(ref.read(dioProvider)),
-      nickname: account.nickname,
+      nickname: _displayName(account),
     );
   }
 
   static String _displayName(SavedSession item) {
+    final name = item.customName;
+    if (name != null && name.isNotEmpty) return name;
     final nick = item.nickname?.trim();
     return (nick != null && nick.isNotEmpty) ? nick : item.session.openid;
   }
@@ -621,6 +686,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                             accent: accent,
                             enabled: !_busy,
                             onSelect: () => _activateAccount(accounts[i]),
+                            onRename: () => _renameAccount(accounts[i]),
                             onDelete: () =>
                                 _confirmAndDeleteAccount(accounts[i]),
                           ),
@@ -930,11 +996,7 @@ class _ChannelOptionTile extends StatelessWidget {
               if (selected)
                 Icon(Icons.check_circle_rounded, color: accent, size: 22)
               else
-                Icon(
-                  Icons.circle_outlined,
-                  color: cs.outlineVariant,
-                  size: 20,
-                ),
+                Icon(Icons.circle_outlined, color: cs.outlineVariant, size: 20),
             ],
           ),
         ),
@@ -1139,9 +1201,7 @@ class _ActiveAccountHeroCard extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    valid
-                        ? Icons.check_circle_rounded
-                        : Icons.schedule_rounded,
+                    valid ? Icons.check_circle_rounded : Icons.schedule_rounded,
                     size: 14,
                     color: statusFg,
                   ),
@@ -1184,6 +1244,7 @@ class _AccountListTile extends StatelessWidget {
     required this.accent,
     required this.enabled,
     required this.onSelect,
+    required this.onRename,
     required this.onDelete,
   });
 
@@ -1192,6 +1253,7 @@ class _AccountListTile extends StatelessWidget {
   final Color accent;
   final bool enabled;
   final VoidCallback onSelect;
+  final VoidCallback onRename;
   final VoidCallback onDelete;
 
   @override
@@ -1299,6 +1361,12 @@ class _AccountListTile extends StatelessWidget {
                 padding: const EdgeInsets.only(right: 2),
                 child: Icon(Icons.check_rounded, size: 18, color: accent),
               ),
+            IconButton(
+              onPressed: enabled ? onRename : null,
+              icon: const Icon(Icons.edit_outlined, size: 20),
+              tooltip: '修改账号名称',
+              color: cs.onSurfaceVariant,
+            ),
             IconButton(
               onPressed: enabled ? onDelete : null,
               icon: const Icon(Icons.delete_outline_rounded, size: 20),

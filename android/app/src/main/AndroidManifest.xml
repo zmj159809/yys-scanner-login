@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- 协议请求需要网络。release 构建不会自动带上 debug/profile manifest 里的 INTERNET。 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
     <application
         android:label="阴阳师扫码登录"
         android:name="${applicationName}"

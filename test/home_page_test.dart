@@ -66,6 +66,44 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('edits and clears a saved account display name', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final vault = AccountVault();
+    await vault.saveSession(
+      adapterId: MyappQqAdapter.id,
+      session: validSession('qq-primary', 'qq-token'),
+      nickname: 'QQ 账号',
+    );
+    await tester.pumpWidget(buildApp(vault));
+    await tester.pumpAndSettle();
+
+    final rename = find.byTooltip('修改账号名称');
+    final field = find.byType(TextFormField);
+    final save = find.widgetWithText(FilledButton, '保存');
+    await tester.tap(rename);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '  我的主账号  ');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+
+    expect(find.text('我的主账号'), findsNWidgets(2));
+    expect(
+      (await AccountVault().loadLatestSession(adapterId: MyappQqAdapter.id))
+          ?.customName,
+      '我的主账号',
+    );
+
+    await tester.tap(rename);
+    await tester.pumpAndSettle();
+    expect(find.text('我的主账号'), findsNWidgets(3));
+    await tester.enterText(field, '');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+
+    expect(find.text('我的主账号'), findsNothing);
+    expect(find.text('QQ 账号'), findsNWidgets(2));
+  });
+
   testWidgets(
     'switches channels via bottom sheet, switches active account with persistence, and deletes only the chosen account',
     (tester) async {
@@ -128,10 +166,10 @@ void main() {
       final persistedOrder = await AccountVault().listSessions(
         adapterId: MyappQqAdapter.id,
       );
-      expect(
-        persistedOrder.map((e) => e.session.openid).toList(),
-        ['qq-primary', 'qq-alt'],
-      );
+      expect(persistedOrder.map((e) => e.session.openid).toList(), [
+        'qq-primary',
+        'qq-alt',
+      ]);
 
       // Delete the active QQ account ('QQ 大号') through the confirmation dialog.
       await tester.tap(find.byTooltip('删除账号').first);

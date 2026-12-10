@@ -1,20 +1,17 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../core/protocol/netease_qr.dart';
 import '../core/qr/qr_image_decoder.dart';
 
-/// 获取 PC 端登录二维码：
-/// 1. 调起系统相机拍照后解码（`ACTION_IMAGE_CAPTURE`，本 App 无需 CAMERA 权限）；
-/// 2. 从相册选择二维码截图后解码。
-///
-/// 解码走纯 Dart `zxing2`，100% 本机离线完成，不上传图片。
+/// 使用实时相机预览或相册图片识别 PC 端登录二维码。
 class ScannerPage extends StatefulWidget {
   const ScannerPage({super.key});
 
-  static Future<String?> open(BuildContext context) => Navigator.of(
-    context,
-  ).push<String>(MaterialPageRoute(builder: (_) => const ScannerPage()));
+  static Future<String?> open(BuildContext context) =>
+      Navigator.of(context)
+          .push<String>(MaterialPageRoute(builder: (_) => const ScannerPage()));
 
   @override
   State<ScannerPage> createState() => _ScannerPageState();
@@ -23,35 +20,62 @@ class ScannerPage extends StatefulWidget {
 class _ScannerPageState extends State<ScannerPage> {
   bool _busy = false;
   String? _error;
+  late final MobileScannerController _cameraController =
+      MobileScannerController(
+        formats: const [BarcodeFormat.qrCode],
+        detectionSpeed: DetectionSpeed.noDuplicates,
+      );
 
   void _accept(QrParseResult r) {
+    if (!mounted || _busy) return;
     if (!r.usable) {
       setState(() => _error = '未能从二维码中提取有效登录信息，请确认这是阴阳师 PC 端登录二维码。');
       return;
     }
-    if (!r.strictMatch) {
-      setState(() => _error = '格式与实测标准形态不同，已提取 uuid=${r.uuid}，请人工核对后再继续。');
-    }
+    _busy = true;
     Navigator.of(context).pop(r.uuid);
   }
 
-  /// 取图并解码。[source] 为 camera 时调起系统相机拍照。
-  ///
-  /// 走 `ACTION_IMAGE_CAPTURE` 交给系统相机 App，本 App 无需声明 CAMERA 权限。
-  /// 限制最长边 1920：纯 Dart 解码整幅像素，原图过大既慢又占内存，
-  /// 而 1920 对二维码识别绰绰有余。
+  void _onDetect(BarcodeCapture capture) {
+    if (_busy) return;
+    String? raw;
+    for (final barcode in capture.barcodes) {
+      final value = barcode.rawValue;
+      if (value != null && value.isNotEmpty) {
+        raw = value;
+        break;
+      }
+    }
+    if (raw == null || raw.isEmpty) return;
+    _accept(NeteaseQr.parse(raw));
+  }
+
+  void _onCameraError(Object error, StackTrace stackTrace) {
+    if (!mounted) return;
+    setState(() => _error = '无法启动相机，请检查相机权限后重试。\n$error');
+  }
+
+  @override
+  void dispose() {
+    _cameraController.dispose();
+    super.dispose();
+  }
+
+  /// 从相册取图并离线解码。限制最长边 1920，控制解码时间和内存占用。
   Future<void> _pick(ImageSource source) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
+      await _cameraController.stop();
       final file = await ImagePicker().pickImage(
         source: source,
         maxWidth: 1920,
         maxHeight: 1920,
       );
       if (file == null) {
+        await _resumeCamera();
         if (mounted) setState(() => _busy = false);
         return;
       }
@@ -61,11 +85,9 @@ class _ScannerPageState extends State<ScannerPage> {
       if (text == null) {
         setState(() {
           _busy = false;
-          _error = source == ImageSource.camera
-              ? '照片里未识别到二维码。请对准 PC 屏幕上的二维码重拍'
-                    '（尽量避开反光与摩尔纹），或改用相册选图。'
-              : '图片中未识别到二维码，请确认截图清晰且包含完整二维码后重试。';
+          _error = '图片中未识别到二维码，请确认截图清晰且包含完整二维码后重试。';
         });
+        await _resumeCamera();
         return;
       }
       _accept(NeteaseQr.parse(text));
@@ -73,9 +95,18 @@ class _ScannerPageState extends State<ScannerPage> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = '取图或解码失败: $e';
+          _error = '选择图片或解码失败: $e';
         });
+        await _resumeCamera();
       }
+    }
+  }
+
+  Future<void> _resumeCamera() async {
+    try {
+      await _cameraController.start();
+    } catch (_) {
+      // MobileScanner reports camera errors through onDetectError.
     }
   }
 
@@ -116,7 +147,7 @@ class _ScannerPageState extends State<ScannerPage> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '支持系统相机拍照或从相册导入截图，图片仅在本地离线解码。',
+                    '相机预览会自动识别 PC 端二维码。也可以从相册导入截图，图片仅在本地识别。',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: cs.onSurfaceVariant,
@@ -128,13 +159,57 @@ class _ScannerPageState extends State<ScannerPage> {
             ),
           ),
           const SizedBox(height: 16),
-          _ScanActionCard(
-            icon: Icons.photo_camera_outlined,
-            title: '打开相机拍照识别',
-            subtitle: '直接对准 PC 屏幕拍摄登录二维码，无需授予相机权限',
-            primary: true,
-            enabled: !_busy,
-            onTap: () => _pick(ImageSource.camera),
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(
+              height: 360,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  MobileScanner(
+                    controller: _cameraController,
+                    onDetect: _onDetect,
+                    onDetectError: _onCameraError,
+                    errorBuilder: (context, error) => Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          '相机不可用，请检查相机权限后重试。\n$error',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
+                  ),
+                  IgnorePointer(
+                    child: Center(
+                      child: Container(
+                        width: 240,
+                        height: 240,
+                        decoration: BoxDecoration(
+                          border: Border.all(color: Colors.white, width: 2.5),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 12,
+                    child: IgnorePointer(
+                      child: Text(
+                        '将 PC 端二维码放入取景框',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white,
+                          shadows: [Shadow(blurRadius: 8, color: Colors.black)],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
           const SizedBox(height: 12),
           _ScanActionCard(
@@ -230,7 +305,7 @@ class _ScannerPageState extends State<ScannerPage> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    '拍照建议：保持二维码完整清晰、尽量避开屏幕反光与摩尔纹，识别后会先弹出二次确认再执行登录。',
+                    '识别成功后会返回应用并弹出确认登录面板。只有在面板中确认后才会向游戏发送登录请求。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: cs.onSurfaceVariant,
                       height: 1.45,
@@ -331,10 +406,7 @@ class _ScanActionCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: subColor,
-                ),
+                Icon(Icons.chevron_right_rounded, color: subColor),
               ],
             ),
           ),

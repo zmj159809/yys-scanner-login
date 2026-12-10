@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../channels/impl/official_netease_adapter.dart';
 import '../core/protocol/http.dart';
-import '../core/storage/account_vault.dart';
+import '../core/protocol/ysdk_qq.dart';
 
 /// 官服网易大神预授权登录页。
 ///
@@ -15,13 +15,11 @@ class OfficialLoginPage extends StatefulWidget {
 
   final OfficialNeteaseAdapter adapter;
 
-  static Future<SavedSession?> open(
+  static Future<({MyappSession session, String? nickname})?> open(
     BuildContext context, {
     required OfficialNeteaseAdapter adapter,
   }) => Navigator.of(context).push(
-    MaterialPageRoute(
-      builder: (_) => OfficialLoginPage(adapter: adapter),
-    ),
+    MaterialPageRoute(builder: (_) => OfficialLoginPage(adapter: adapter)),
   );
 
   @override

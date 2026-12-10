@@ -9,7 +9,7 @@ import 'package:yys_scanner_login/core/device/device_profile.dart';
 import 'package:yys_scanner_login/core/protocol/bilibili_login.dart';
 import 'package:yys_scanner_login/core/protocol/http.dart';
 import 'package:yys_scanner_login/core/protocol/netease_sauth.dart';
-import 'package:yys_scanner_login/core/storage/account_vault.dart';
+import 'package:yys_scanner_login/core/protocol/ysdk_qq.dart';
 import 'package:yys_scanner_login/ui/bilibili_login_page.dart';
 
 void main() {
@@ -77,7 +77,7 @@ void main() {
         device: const DeviceProfile(udid: 'test-device'),
         sauth: NeteaseSauth(dio),
       );
-      SavedSession? account;
+      ({MyappSession session, String? nickname})? account;
       await tester.pumpWidget(
         MaterialApp(
           home: Builder(

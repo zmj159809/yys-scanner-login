@@ -4,7 +4,11 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../protocol/ysdk_qq.dart';
 
-typedef SavedSession = ({MyappSession session, String? nickname});
+typedef SavedSession = ({
+  MyappSession session,
+  String? nickname,
+  String? customName,
+});
 
 /// 账号凭据保管库。
 ///
@@ -62,20 +66,51 @@ class AccountVault {
     }
   }
 
-  Future<void> saveSession({
+  Future<SavedSession> saveSession({
     required String adapterId,
     required MyappSession session,
     String? nickname,
   }) async {
     final id = '$adapterId:${session.openid}';
+    final existing = await loadSession(
+      adapterId: adapterId,
+      openid: session.openid,
+    );
+    final customName = existing?.customName;
     await _s.write(
       key: _sessionKey(adapterId, session.openid),
-      value: jsonEncode({...session.toJson(), 'nickname': nickname}),
+      value: jsonEncode({
+        ...session.toJson(),
+        'nickname': nickname,
+        'customName': customName,
+      }),
     );
     final ids = (await listAccountIds())
       ..remove(id)
       ..add(id);
     await _s.write(key: _indexKey, value: jsonEncode(ids));
+    return (session: session, nickname: nickname, customName: customName);
+  }
+
+  /// 修改本地显示名称。传入空白名称可恢复默认显示。
+  Future<SavedSession> setCustomName({
+    required String adapterId,
+    required String openid,
+    required String name,
+  }) async {
+    final key = _sessionKey(adapterId, openid);
+    final raw = await _s.read(key: key);
+    if (raw == null) throw StateError('本地账号记录不存在');
+    final json = jsonDecode(raw) as Map<String, dynamic>;
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      json.remove('customName');
+    } else {
+      json['customName'] = trimmedName;
+    }
+    final saved = _decodeSession(json);
+    await _s.write(key: key, value: jsonEncode(json));
+    return saved;
   }
 
   Future<SavedSession?> loadSession({
@@ -85,15 +120,17 @@ class AccountVault {
     final raw = await _s.read(key: _sessionKey(adapterId, openid));
     if (raw == null) return null;
     try {
-      final json = jsonDecode(raw) as Map<String, dynamic>;
-      return (
-        session: MyappSession.fromJson(json),
-        nickname: json['nickname'] as String?,
-      );
+      return _decodeSession(jsonDecode(raw) as Map<String, dynamic>);
     } catch (_) {
       return null;
     }
   }
+
+  static SavedSession _decodeSession(Map<String, dynamic> json) => (
+    session: MyappSession.fromJson(json),
+    nickname: json['nickname'] as String?,
+    customName: json['customName'] as String?,
+  );
 
   Future<SavedSession?> loadLatestSession({required String adapterId}) async =>
       (await loadLatestSessions(adapterIds: [adapterId]))[adapterId];
