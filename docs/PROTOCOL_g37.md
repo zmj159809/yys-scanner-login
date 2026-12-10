@@ -1,8 +1,9 @@
-# g37（阴阳师）渠道服扫码登录协议规格
+# g37（阴阳师）官服与渠道服扫码登录协议规格
 
-> 依据 `KKeygen/idv-login` @ `b3173de16b2f11012eb94a28fc69e0167a617e56` 源码逐行核对整理。
-> 本文档是 Flutter 移植的唯一协议基准；与 `IMPLEMENTATION_PLAN.md` 冲突处以本文为准。
-> 协议层已用 `tools/g37_probe.py selftest` 离线验证通过。
+> 渠道服依据 `KKeygen/idv-login` @ `b3173de16b2f11012eb94a28fc69e0167a617e56` 源码逐行核对整理；
+> 官服依据 2026-12-10 安卓官服客户端 + 网易大神授权链路实测抓包与独立重放验证整理。
+> 本文档是 Flutter 实现的唯一协议基准；与 `IMPLEMENTATION_PLAN.md` 冲突处以本文为准。
+> 渠道服协议层已用 `tools/g37_probe.py selftest` 离线验证通过；官服 5 步全链路已端到端实测通过。
 
 ## 0. 结论摘要
 
@@ -13,19 +14,24 @@
 | g37 `log_key` | **已取得**，8 个渠道共用同一个 |
 | 二维码原始字符串格式 | ✅ **已实测确认**：明文 URL + 10 位数字 uuid（见 §5） |
 | `qrcode/scan` 链路 | ✅ **已实测通过**，返回 `game_alias=g37` / 长 ID（见 §5.2） |
-| `confirm_login` 真机登录 | ⏳ 需真实渠道凭据，留到 Phase 1（会真正登录，须二次确认） |
-| 官服 MPay | **不可移植**，已决定移出 v1（见 §6） |
+| `confirm_login` 真机登录 | ✅ **官服已实测登入 PC 桌面版**（见 §6.5）；渠道服需对应渠道真实凭据并经二次确认 |
+| 官服 MPay（网易通行证） | ✅ **已找到替代方案并端到端实测打通**：「网易大神预授权 + 明文 MPay 扫码」（见 §6） |
 
 ## 1. 端点清单
 
 | 用途 | 方法 | URL |
 | :-- | :-- | :-- |
 | PC 端生成二维码 | GET | `https://service.mkey.163.com/mpay/api/qrcode/create_login` |
-| 换取 unisdk 登录数据 | POST | `https://mgbsdk.matrix.netease.com/g37/sdk/uni_sauth` |
+| 渠道服换取 unisdk 登录数据 | POST | `https://mgbsdk.matrix.netease.com/g37/sdk/uni_sauth` |
 | 扫码 | GET | `https://service.mkey.163.com/mpay/api/qrcode/scan` |
-| 确认登录 | POST | `https://service.mkey.163.com/mpay/api/qrcode/confirm_login` |
+| 确认登录（官服 / 渠道服共用） | POST | `https://service.mkey.163.com/mpay/api/qrcode/confirm_login` |
+| 官服首次注册设备 `device_id` | POST | `https://service.mkey.163.com/mpay/games/aecflsysdmaaaag3-g-g37/devices` |
+| 官服申请网易大神预授权码 | POST | `https://service.mkey.163.com/mpay/api/users/login/urs_preauth_token` |
+| 官服拉起网易大神确认授权 | URI | `neteaseglauthlogin://applinks?action=authlogin&code=<access_token>&from=g37` |
+| 官服用已授权码换官服长期 Token | POST | `https://service.mkey.163.com/mpay/api/users/login/urs_token_login` |
+| 官服校验/查询本地 Token 状态（可选） | GET | `https://service.mkey.163.com/mpay/games/aecflsysdmaaaag3-g-g37/devices/{device_id}/users/{user_id}` |
 
-来源：`channelUtils.py:64`、`channelmgr.py:1316/1420/1431`、`mitm_addon.py:213`。
+渠道服来源：`channelUtils.py:64`、`channelmgr.py:1316/1420/1431`、`mitm_addon.py:213`；官服来源：2026-12-10 真机/模拟器实测验证（§6）。
 
 ## 2. 签名算法（X-Client-Sign）
 
@@ -217,22 +223,229 @@ Dart 侧解析正则（已固化到 `tools/g37_probe.py` 的 `QR_URL_RE`）：
 - `uuid` 属一次性登录凭据，**不得写入日志、不得提交进仓库**；
   本文档与测试用例一律使用脱敏/合成值。
 
-## 6. 官服 MPay：不可移植，已移出 v1
+## 6. ✅ 官服 MPay（网易通行证）：网易大神预授权 + 明文扫码协议
 
-计划 §1 设想「模拟 MPay 手机客户端：短信登录 + 滑块 + 设备绑定 + 扫码确认」。
-核对源码后确认此路不通：
+### 6.1 路线演进与排除项（为何走本方案）
 
-- `src/mpay_wasm.py` 自述为 *"Open-source host for the **restricted, separately built**
-  MPay Wasm module"*。账号原语（`put/delete/rename/list_accounts`、`native_head`）
-  位于一个**仓库中不存在、需独立构建**的 Wasm 产物，靠 `abi == 6` 与 `sha256`
-  清单校验后加载。
-- `src/mpay_db_sync.py` 的实际做法是读写 **Windows 原生 MPay 客户端的本地库**
-  `*-g-<gameid>-64-mpay.db`，并以磁盘序列号 / `MachineGuid` 做设备绑定。
+1. **为何不移植上游 `idv-login` 官服代码**：上游 `src/mpay_wasm.py` 依赖仓库外单独构建的受限 Wasm 模块（`abi==6`），`src/mpay_db_sync.py` 则是桥接 Windows 原生 MPay 客户端的本地库 `*-g-<gameid>-64-mpay.db`，无法直接移植到移动端。
+2. **为何不能用网易大神直接扫 PC 端二维码**：实测网易大神扫描阴阳师 PC 端二维码时，发往 `qrcode/scan` 的参数固定携带大神自身的 `game_id=aecfvm3qy4aaaama-g-ds02`，服务端直接返回 `HTTP 400 / code=1424`（`当前客户端暂不允许扫描该二维码，请使用游戏APP扫码登录`）。
+3. **为何不做官服账密/短信直登**：实测安卓官服客户端邮箱登录接口 `POST /mpay/games/{game_id}/devices/{device_id}/users?un=<b64>` 会将登录载荷整体加密进 16 字节块对齐的 `params` 字段（352 位 hex / 176 字节），且异地/新设备易触发网易易盾滑块风控，不适合在 GPLv3 开源工具中逆向硬写。
+4. **最终打通的干净路线（2026-12-10 端到端实测通过）**：
+   利用《阴阳师》官服客户端内置的「网易大神授权登录」能力——**全链路 5 个步骤均为 100% 明文 HTTPS + 标准 URL Scheme，无 SSL Pinning、无自定义签名头、无需 `params` 加密、无需收集密码或处理滑块**。用户手机只需安装几百 MB 的正版「网易大神」完成一次授权，之后即可彻底脱离十几 GB 的官服游戏客户端，在本 App 内管理官服账号并扫 PC 端二维码登录。
 
-即：官服路径是「桥接 PC 原生客户端的本地凭据库」，而非纯协议重放。
-**手机上不存在这个 DB 可桥接，加密原语也不在源码里**，无法移植。
+### 6.2 `device_id` 与 `udid` 的区别（务必区分）
 
-**决定：v1 只做 8 条渠道服，官服不支持。** 待有明确方案后再单独立项。
+| 字段 | 来源 | 格式 | 作用 |
+| :-- | :-- | :-- | :-- |
+| `udid` | 客户端本地生成（复用 `DeviceProfile.udid`，优先 `ANDROID_ID`） | 16 位小写 hex | 客户端自报设备指纹、防风控基线、`transid` / `mcount_transaction_id` 前缀 |
+| `device_id` | **网易 MPay 服务端签发**（§6.4 Step 1） | 18 位，`<16位字母数字>-d` | MPay 服务端设备主键；**与官服 `token` 强绑定**，首次注册后永久持久化固定 |
+
+> `device_id` 与 `token` 必须配对存储/使用：若更换 `device_id` 去提交旧 `token`，服务端验票或确认登录将失败。建议按「本机固定注册一份 `mpayDeviceId` 持久化保存，同时每条官服账号记录冗余保存其签发时对应的 `device_id`」处理，避免重装或迁移后错配。
+
+### 6.3 公共请求头与公共表单参数
+
+官服 5 个 MPay HTTP 接口均**无自定义签名头**，统一使用：
+
+```text
+Accept-Charset: UTF-8
+Content-Type: application/x-www-form-urlencoded
+Accept-Language: zh-cn
+User-Agent: com.netease.onmyoji.wyzymnqsd_cps/260814 NeteaseMobileGame/a5.18.0 (<device_model>;<sv>)
+```
+
+公共参数（GET 放 query，POST 放 `application/x-www-form-urlencoded` body）：
+
+| 参数 | 实测可用值 | 说明 |
+| :-- | :-- | :-- |
+| `game_id` | `aecflsysdmaaaag3-g-g37` | 阴阳师 MPay 长 ID |
+| `jf_game_id` | `g37` | 短 ID |
+| `gv` | `260814` | 游戏客户端构建号 |
+| `gvn` | `2.8.80` | 游戏客户端版本号 |
+| `cv` | `a5.18.0` | 安卓 MPay SDK 版本号 |
+| `sv` | `35` | Android API Level（与 UA 一致，如 `35` 或 `31`） |
+| `app_type` | `games` | 固定 |
+| `app_mode` | `2` | 固定 |
+| `pkg_channel` | `netease` | 官服包渠道 |
+| `app_channel` | `netease.wyzymnqsd_cps_dev` | 实测可用官服渠道标识 |
+| `scp` | `a` | 固定 |
+| `mcount_app_key` | `EEkEEXLymcNjM42yLY3Bn6AO15aGy4yq` | 官服客户端公共统计 AppKey |
+| `transid` | `<udid>_<session_ts_ms>_<9位随机数字>` | 单次会话事务 ID |
+| `mcount_transaction_id` | `<udid>_<req_ts_ms>_<9位随机数字>` | 单次请求事务 ID |
+| `_cloud_extra_base64` | `e30=` | `{}` 的 Base64 |
+| `sc` | `1` | 固定 |
+
+### 6.4 五步完整协议规格
+
+#### Step 1：首次注册 MPay 设备（`POST /mpay/games/aecflsysdmaaaag3-g-g37/devices`）
+
+仅在本地尚无持久化 `mpayDeviceId` 时调用一次。
+
+额外表单字段（**必须含 `system_name=android` 与 `device_type=1`**；实测缺少该字段组合会返回 `400 / code=1003 用户请求参数错误`）：
+
+| 字段 | 示例 / 取值 |
+| :-- | :-- |
+| `system_name` | `android` |
+| `system_version` | `12`（与 `DeviceProfile.osVer` 对齐） |
+| `device_name` | `Xiaomi M2102K1AC` |
+| `device_model` | `M2102K1AC`（与 `DeviceProfile.deviceModel` 对齐） |
+| `resolution` | `1080*2400` |
+| `unique_id` | `<udid>`（16 位固定 hex） |
+| `device_type` | `1` |
+
+实测响应（**HTTP 201 Created**，已脱敏）：
+
+```json
+{
+  "device": {
+    "id": "<16位字母数字>-d",
+    "key": "<32位hex>",
+    "urs_device_id": "<96位hex>"
+  }
+}
+```
+
+保存 `device.id` 作为本机永久 `mpayDeviceId`（`device.urs_device_id` 也可一并保存备用）。
+
+#### Step 2：申请网易大神预授权码（`POST /mpay/api/users/login/urs_preauth_token`）
+
+每次用户点击「添加/重新授权官服账号」时调用。
+
+额外表单字段：
+
+| 字段 | 取值 |
+| :-- | :-- |
+| `device_id` | Step 1 持久化保存的 `mpayDeviceId` |
+| `urs_udid` | 40 位小写 hex（可由 `sha1(udid)` 确定性派生，或固定持久值） |
+| `package_name` | `com.netease.onmyoji.wyzymnqsd_cps` |
+| `device_name` | `Xiaomi M2102K1AC` |
+| `system_version` | `12` |
+| `resolution` | `1080*2400` |
+| `device_model` | `M2102K1AC` |
+| `unique_id` | `<udid>` |
+
+实测响应（**HTTP 200 OK**，已脱敏）：
+
+```json
+{
+  "access_token": "<32位小写hex>"
+}
+```
+
+> `access_token` 是一次性短期预授权码，仅用于下一步交给网易大神确认，**不得落盘入日志**。
+
+#### Step 3：URL Scheme 拉起正版「网易大神」App 确认授权
+
+通过 Android `Intent.ACTION_VIEW`（加 `FLAG_ACTIVITY_NEW_TASK`）打开：
+
+```text
+neteaseglauthlogin://applinks?action=authlogin&code=<Step2的access_token>&from=g37
+```
+
+实测要点：
+- **无需任何私有 Intent Extras**，纯 URL Scheme 即可直接唤起 `com.netease.gl/.ui.activity.welcome.WelcomeInitActivity` → `AuthLoginConfirmActivity`。
+- **已实测不校验调用方包名/签名**：从独立外部进程（非阴阳师包名）发起该 URI，网易大神正常弹出「确认授权」页面，点击确认后服务端即完成该 `code` 的绑定。
+- **未安装阴阳师时的回流处理**：用户在网易大神点「确认授权」后，网易大神会先调内部接口 `checkAccessToken` 确认授权，随后尝试通过 `netease_mpay://route/...` 跳回游戏。如果手机未装《阴阳师》，该回跳无目标可承接，用户手动切回本 App 即可：
+  - Flutter 侧监听 `AppLifecycleState.resumed` 自动触发 Step 4 换票；
+  - 同时在等待页保留「我已在网易大神确认，完成登录」按钮作为手动兜底，以及「检测到未安装网易大神」时的友好提示。
+
+#### Step 4：换取官服长期 Token（`POST /mpay/api/users/login/urs_token_login`）
+
+用户在网易大神点击确认授权后调用。
+
+额外表单字段：
+
+| 字段 | 取值 |
+| :-- | :-- |
+| `opt_fields` | `nickname,avatar,realname_status,mobile_bind_status,exit_popup_info,mask_related_mobile,related_login_status,detect_is_new_user` |
+| `device_id` | 与 Step 2 一致的 `mpayDeviceId` |
+| `access_token` | Step 2 拿到的 32 位 `access_token` |
+| `package_name` | `com.netease.onmyoji.wyzymnqsd_cps` |
+| `device_name` | `Xiaomi M2102K1AC` |
+| `system_version` | `12` |
+| `resolution` | `1080*2400` |
+| `device_model` | `M2102K1AC` |
+| `unique_id` | `<udid>` |
+
+实测响应（**HTTP 200 OK**，已脱敏）：
+
+```json
+{
+  "user": {
+    "id": "<16位user_id>",
+    "token": "1-<base64(json)>",
+    "ext_access_token": "<约38~43位令牌，如 yd_4... 或 hex>",
+    "login_channel": "netease",
+    "login_type": 7,
+    "display_username": "<账号显示名>",
+    "client_username": "<脱敏显示名>",
+    "realname_status": 1,
+    "realname_verify_status": 2,
+    "need_aas": false
+  }
+}
+```
+
+解析与持久化规则：
+1. **核心持久化凭据**（存入系统安全存储 `AccountVault`）：
+   - `userId` = `user.id`
+   - `token` = `user.token`（持久有效，格式为 `1-<base64(json)>`；Base64 解码后的 JSON 含 `si`/`s`/`g_i`/`t`/`prs`/`sa`/`mps`）
+   - `extAccessToken` = `user.ext_access_token`（若某些场景缺失，可从 `token` 去掉 `1-` 前缀后 Base64 解码取 JSON 的 `s` 字段兜底）
+   - `deviceId` = 本次换票使用的 `mpayDeviceId`
+   - `displayUsername` = `user.client_username` 或 `user.display_username`（UI 展示用）
+2. **未授权或超时重试**：若用户未在网易大神点确认就切回本 App，服务端会返回非 200 错误，UI 应提示「尚未完成网易大神授权，请重新点击确认或重新发起授权」，不要崩溃。
+3. **实名状态提示**：若 `realname_status == 0` 或 `need_aas == true`，可在 UI 温和提示该官服账号尚未实名（登录游戏时可能受防沉迷拦截）。
+
+#### Step 5：扫码与确认登录 PC 端（`qrcode/scan` → `qrcode/confirm_login`）
+
+**5a. 扫码（`GET /mpay/api/qrcode/scan`）**
+
+携带二维码解析出的 `uuid` + §6.3 公共参数（`game_id=aecflsysdmaaaag3-g-g37`、`cv=a5.18.0` 等）。
+成功返回 `HTTP 200`，`qrcode_info.game.game_alias == "g37"`、`qrcode_info.action == 1`。
+
+**5b. 确认登录（`POST /mpay/api/qrcode/confirm_login`，必须经用户二次确认后调用）**
+
+表单字段（使用标准 `application/x-www-form-urlencoded` 编码）：
+
+| 字段 | 取值 |
+| :-- | :-- |
+| `uuid` | 二维码 10 位数字 |
+| `scene` | `""`（空字符串） |
+| `device_id` | 该官服账号绑定的 `deviceId` |
+| `login_channel` | `netease` |
+| `pay_channel` | `netease` |
+| `token` | 该官服账号的 `user.token` |
+| `udid` | 本机固定 `DeviceProfile.udid` |
+| `jf_game_id` | `g37` |
+| `extra_unisdk_data` | `{"EXT_ACCESS_TOKEN":"<extAccessToken>"}`（紧凑 JSON 字符串） |
+| `is_remember` | `0` |
+| 其余字段 | §6.3 全部公共参数（`game_id=aecflsysdmaaaag3-g-g37` 等） |
+
+关键实测结论：
+- **不需要 `enc_uuid`**：官服客户端原生请求会附带 32 位 hex `enc_uuid`，但已实测**不传 `enc_uuid` 时服务端直接返回 `HTTP 200 {}` 且 PC 桌面版成功登入**。
+- **不需要调用 `uni_sauth`**：与渠道服不同，官服扫码确认只需把 `EXT_ACCESS_TOKEN` 放进 `extra_unisdk_data` 即可，无需构造 `SAUTH_STR` / `SAUTH_JSON`。
+
+#### 可选：校验官服 Token 有效性
+
+需要主动检查某个已保存官服账号是否仍有效时，可调用：
+
+```text
+GET https://service.mkey.163.com/mpay/games/aecflsysdmaaaag3-g-g37/devices/{device_id}/users/{user_id}
+  ?token=<token>&opt_fields=realname_status&verify_status=0&login_for=2&<公共参数>
+```
+
+返回 `200` 且含 `user` 对象即有效；返回 `401`/凭据失效错误码时提示用户重新走 Step 2–4 授权刷新。
+
+### 6.5 官服实测验证清单（2026-12-10）
+
+| 步骤 | 测试方式 | 实测结果 |
+| :-- | :-- | :-- |
+| Step 1 注册新 `device_id` | 合成测试 `udid` + 纯 Python `POST /devices` | ✅ **HTTP 201**，签发全新 `device.id` / `key` / `urs_device_id` |
+| Step 2 申请预授权码 | 用新注册 `device_id` 纯 Python `POST /urs_preauth_token` | ✅ **HTTP 200**，返回 32 位 `access_token` |
+| Step 3 外部拉起网易大神 | 脱离阴阳师，`adb shell am start` 触发 `neteaseglauthlogin://` | ✅ 正常弹出网易大神授权确认页，不校验调用方包名 |
+| Step 4 换取官服长期 Token | 授权后纯 Python `POST /urs_token_login` | ✅ **HTTP 200**，返回 `user.id`、`token`（`1-eyJz...`）、`ext_access_token` |
+| Step 5 独立扫码确认 PC 端 | 脱离模拟器，纯 Python `scan` + `confirm_login`（不传 `enc_uuid`） | ✅ **HTTP 200 `{}`**，PC 桌面版小号真实登录成功 |
+
+> 安全卫生确认：所有实测抓包文件、临时重放脚本与真实凭据均已于测试完成后彻底销毁，本文档仅保留脱敏后的协议结构与公开客户端常量。
 
 ## 7. g37 渠道配置（8 条）
 
@@ -275,7 +488,8 @@ Dart 侧解析正则（已固化到 `tools/g37_probe.py` 的 `QR_URL_RE`）：
 | log_key 与端点联网验证 | `g37_probe.py --fix-dns probe` | ✅ **已通过**（见 §8.1） |
 | 二维码格式实测 | `g37_probe.py qr --qr "<串>"` | ✅ **已确认**（见 §5.1） |
 | `qrcode/scan` 链路 | `g37_probe.py --fix-dns scan --uuid <uuid>` | ✅ **已通过**（见 §5.2） |
-| `confirm_login` 真机登录 | 需真实渠道凭据 | ⏳ Phase 1，会真正登录，须用户二次确认 |
+| 官服全链路实测（设备注册 / 预授权 / 换票 / PC 登入） | `POST /devices` → `urs_preauth_token` → `neteaseglauthlogin://` → `urs_token_login` → `confirm_login` | ✅ **已全部通过**（2026-12-10，见 §6.5） |
+| 渠道服 `confirm_login` 真机登录 | 需真实渠道凭据 | ⏳ 会真正登录，须用户二次确认 |
 
 `probe` 的判读逻辑：用**假 `sessionid`** 发一次 uni_sauth。
 若返回签名类错误，说明 `calcSign` 或 `log_key` 有问题；

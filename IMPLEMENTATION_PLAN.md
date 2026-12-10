@@ -16,7 +16,7 @@
 | 渠道服协议 | ✅ **已完全掌握并线上验证通过**，无需抓包 |
 | `X-Client-Sign` / `log_key` | ✅ 已被网易线上服务接受（`tools/g37_probe.py`） |
 | g37 渠道配置 | ✅ 已提取到 `assets/game_channels_g37.json`（8 渠道） |
-| **官服 MPay** | ❌ **确认不可移植，已移出 v1**（见下） |
+| **官服 MPay（网易通行证）** | ✅ **已实测打通**：「网易大神预授权 + 明文 MPay 扫码」全链路 5 步已独立验证通过（2026-12-10，见 `docs/PROTOCOL_g37.md` §6） |
 | **二维码字符串格式** | ✅ **已实测确认**：明文 URL `.../qrcode/scan?uuid=<10位数字>`，不含 game_id |
 | `qrcode/scan` 链路 | ✅ **已实测通过**：返回 `game_alias=g37`、长 ID `aecflsysdmaaaag3-g-g37` |
 | **移动端方案可行性** | ✅ **已验证成立**，无需 PC 代理 / 改 hosts |
@@ -24,11 +24,7 @@
 
 ### 两处对原计划的修正
 
-**1）官服移出 v1。** 原计划设想「模拟 MPay 手机客户端」，但核对源码后发现参考项目的官服
-路径是 *桥接 Windows 原生 MPay 客户端的本地库* `*-g-<gameid>-64-mpay.db`，核心账号原语
-位于一个**仓库中不存在、需独立构建**的受限 Wasm 产物（`src/mpay_wasm.py`，靠 `abi==6` +
-`sha256` 清单校验加载）。手机上既没有这个 DB 可桥接，加密原语也不在源码里，**无法移植**。
-→ **v1 只做 8 条渠道服，不支持官服**；官服待有明确方案后单独立项。
+**1）官服方案更新（2026-12-10 已打通）。** 原计划设想「模拟 MPay 账密/短信客户端」，核对上游源码发现其依赖闭源 Wasm 与 Windows 本地库，无法移植；但 2026-12-10 经实测发现了更干净的官方替代链路：**注册 MPay `device_id` → 申请 `urs_preauth_token` → URL Scheme (`neteaseglauthlogin://`) 拉起正版网易大神授权 → `urs_token_login` 换官服长期 `token` → 明文 `scan` + `confirm_login`（免 `enc_uuid`、免 `uni_sauth`）**。全程零逆向、零密码接触、已实测真机登入 PC 桌面版，重新纳入主线实现（规格见 `docs/PROTOCOL_g37.md` §6）。
 
 **2）`myapp_qq` 不是第 9 份云端配置。** `cloudRes.json` 中 g37 只有 8 个条目，没有 `myapp_qq`。
 `channelmgr.py:551-558` 说明 QQ 与微信持久化同一个 `login_channel=myapp`，仅靠 uuid 前缀
@@ -109,8 +105,8 @@
 ## 1. 目标与范围锁定
 
 1. **核心目标**：在手机上登录阴阳师 **官方服** 及 **全部已有渠道服**，直接扫描 PC 端 / 其他端游戏登录二维码完成确认，无需在手机安装游戏本体，也无需在 PC 端修改 `hosts` 或挂代理。
-2. **覆盖账号体系（v1 = 8 份云端配置 + 9 个客户端适配器，官服不在 v1）**：
-   - ~~**官方服（1 条）**：网易官方 MPay 手机客户端模拟~~ → **已移出 v1**，原因见 §0「两处对原计划的修正」。
+2. **覆盖账号体系（1 条官服 + 8 份渠道服云端配置 / 9 个渠道适配器）**：
+   - **官方服（1 条，`netease`）**：基于「网易大神预授权 + 明文 MPay 扫码」实现（详见 `docs/PROTOCOL_g37.md` §6），只需手机安装轻量级网易大神完成一次授权即可彻底脱离游戏大包体。
    - **已有 `g37` 配置的渠道服（8 份云端配置）**：
      - Tier 1：B站（`bilibili_sdk`）、vivo（`nearme_vivo`）、华为（`huawei`）、荣耀（`honor_sdk`）
      - Tier 2：小米（`xiaomi_app`）、4399（`4399com`）、应用宝微信（`myapp`）、应用宝 QQ（`myapp_qq`，**复用 `myapp` 的 g37 配置**）
@@ -163,7 +159,7 @@ yys_scanner_login/
     │   ├── protocol/
     │   │   ├── netease_sauth.dart       # buildSAUTH + X-Client-Sign + /g37/sdk/uni_sauth
     │   │   ├── netease_qr.dart          # 二维码解析 + qrcode/scan(含1424重试) + confirm_login
-    │   │   └── netease_mpay_official.dart # ❌ 已移出 v1（官服不可移植，见 §0）
+    │   │   └── netease_mpay_official.dart # ✅ 官服 MPay 协议：/devices + urs_preauth_token + urs_token_login + 官服 confirm_login
     │   └── storage/
     │       └── account_vault.dart       # Keystore/Keychain 加密账号池 & 去重策略
     ├── channels/
@@ -172,7 +168,7 @@ yys_scanner_login/
     │   │   ├── unified_webview_page.dart # 统一 WebView 页面（Cookie 隔离 / Scheme 拦截 / DOM 读取）
     │   │   └── oppo_jsbridge.dart       # OPPO HeytapNativeApi 注入 + 二次风控弹窗子 WebView
     │   └── impl/
-    │       ├── official_mpay_adapter.dart  # ❌ 已移出 v1
+    │       ├── official_netease_adapter.dart # ✅ 官服适配器（网易大神 URL Scheme 预授权 + 明文扫码确认）
     │       ├── bilibili_adapter.dart
     │       ├── vivo_adapter.dart
     │       ├── huawei_adapter.dart
@@ -245,7 +241,7 @@ flowchart LR
 
 ### Phase 0：协议实测与抓包补齐（原估 2–3 天 → **协议部分已完成**）
 
-- ✅ **实测 2（原官服核心）已取消**：官服移出 v1，无需抓包。
+- ✅ **实测 2（官服核心）已完成（2026-12-10）**：发现并端到端实测通过「注册 MPay `device_id` → `urs_preauth_token` → `neteaseglauthlogin://` 拉起网易大神授权 → `urs_token_login` → 免 `enc_uuid` 明文 `confirm_login`」全链路，PC 桌面版真实登入验证通过（见 `docs/PROTOCOL_g37.md` §6）。
 - ✅ **实测 3 的签名/端点部分已完成（2026-12-09）**：`tools/g37_probe.py` 已用假凭据打通
   `uni_sauth` 并被线上服务接受，证明 `calcSign`、`log_key`、`CustomEncoder`、报文形状全部正确
   （证据见 `docs/PROTOCOL_g37.md` §8.1）。**渠道服协议不需要抓包，直接读参考源码移植即可。**
@@ -309,7 +305,7 @@ flowchart LR
 - **网络层必须处理 fake-IP 代理场景**：`mgbsdk.matrix.netease.com` / `service.mkey.163.com`
   在开着 Clash/Surge 的机器上会 `getaddrinfo` 失败（见 `docs/PROTOCOL_g37.md` §9）。
   建议 dio 自定义 resolver + 内置网易域名直连清单，并在设置页提示代理风险。
-- 落地 **B站、vivo、华为、荣耀**（~~官方服~~ 已移出 v1）。
+- 落地 **官方服（网易大神预授权）** 及 **B站、vivo、华为、荣耀**。
 
 ### Phase 2：Tier 2 & Tier 3 渠道全量补全（2–3 周）
 - 接入 **小米、4399、应用宝（微信 / QQ）**。
