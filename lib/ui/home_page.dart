@@ -19,6 +19,26 @@ import 'confirm_login_sheet.dart';
 import 'official_login_page.dart';
 import 'scanner_page.dart';
 
+class _ChannelSpec {
+  const _ChannelSpec({
+    required this.id,
+    required this.name,
+    required this.subtitle,
+    required this.loginButtonLabel,
+    required this.loginHint,
+    required this.icon,
+    required this.accentColor,
+  });
+
+  final String id;
+  final String name;
+  final String subtitle;
+  final String loginButtonLabel;
+  final String loginHint;
+  final IconData icon;
+  final Color accentColor;
+}
+
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({super.key});
 
@@ -27,17 +47,58 @@ class HomePage extends ConsumerStatefulWidget {
 }
 
 class _HomePageState extends ConsumerState<HomePage> {
-  static const _channels = {
-    OfficialNeteaseAdapter.id: '官方服',
-    MyappQqAdapter.id: '应用宝 QQ',
-    BilibiliAdapter.id: '哔哩哔哩',
+  static const _channelOrder = [
+    OfficialNeteaseAdapter.id,
+    MyappQqAdapter.id,
+    BilibiliAdapter.id,
+  ];
+
+  static const _channels = <String, _ChannelSpec>{
+    OfficialNeteaseAdapter.id: _ChannelSpec(
+      id: OfficialNeteaseAdapter.id,
+      name: '官方服',
+      subtitle: '通过正版网易大神 App 预授权登录',
+      loginButtonLabel: '使用网易大神授权登录',
+      loginHint: '将拉起正版「网易大神」App 完成授权：本应用不会接触你的网易密码或验证码。',
+      icon: Icons.verified_user_rounded,
+      accentColor: Color(0xFFC62828),
+    ),
+    MyappQqAdapter.id: _ChannelSpec(
+      id: MyappQqAdapter.id,
+      name: '应用宝 QQ',
+      subtitle: '使用手机 QQ 扫码授权登录',
+      loginButtonLabel: '使用 QQ 扫码登录',
+      loginHint: '仅支持扫码授权：本 App 不会要求你输入 QQ 账号密码。',
+      icon: Icons.chat_bubble_rounded,
+      accentColor: Color(0xFF1565C0),
+    ),
+    BilibiliAdapter.id: _ChannelSpec(
+      id: BilibiliAdapter.id,
+      name: '哔哩哔哩',
+      subtitle: '使用哔哩哔哩 App 扫码授权登录',
+      loginButtonLabel: '使用哔哩哔哩扫码登录',
+      loginHint: '使用哔哩哔哩 App 扫码授权。',
+      icon: Icons.live_tv_rounded,
+      accentColor: Color(0xFFD81B60),
+    ),
   };
 
-  final _accounts = <String, SavedSession>{};
+  final Map<String, List<SavedSession>> _accountsByChannel = {
+    for (final id in _channelOrder) id: <SavedSession>[],
+  };
   String _activeAdapterId = OfficialNeteaseAdapter.id;
   bool _busy = false;
   bool _restoring = true;
   String? _message;
+  bool _messageIsError = false;
+
+  _ChannelSpec get _activeSpec => _channels[_activeAdapterId]!;
+
+  List<SavedSession> get _activeAccounts =>
+      _accountsByChannel[_activeAdapterId] ?? const [];
+
+  SavedSession? get _activeAccount =>
+      _activeAccounts.isEmpty ? null : _activeAccounts.first;
 
   @override
   void initState() {
@@ -47,13 +108,27 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   Future<void> _restoreSession() async {
     try {
-      final accounts = await ref
-          .read(vaultProvider)
-          .loadLatestSessions(adapterIds: _channels.keys);
+      final vault = ref.read(vaultProvider);
+      final all = await vault.loadAllSessions(adapterIds: _channelOrder);
+      final index = await vault.listAccountIds();
       if (!mounted) return;
+      String? latestChannel;
+      for (final raw in index.reversed) {
+        final sep = raw.indexOf(':');
+        if (sep <= 0) continue;
+        final adapterId = raw.substring(0, sep);
+        if ((all[adapterId]?.isNotEmpty ?? false)) {
+          latestChannel = adapterId;
+          break;
+        }
+      }
       setState(() {
-        _accounts.addAll(accounts);
-        if (accounts.isNotEmpty) _activeAdapterId = accounts.keys.first;
+        for (final id in _channelOrder) {
+          _accountsByChannel[id] = List<SavedSession>.from(all[id] ?? const []);
+        }
+        if (latestChannel != null) {
+          _activeAdapterId = latestChannel;
+        }
         _restoring = false;
       });
     } catch (_) {
@@ -61,6 +136,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       setState(() {
         _restoring = false;
         _message = '读取本地凭证失败，请重启应用重试。';
+        _messageIsError = true;
       });
     }
   }
@@ -70,7 +146,27 @@ class _HomePageState extends ConsumerState<HomePage> {
     setState(() {
       _activeAdapterId = adapterId;
       _message = null;
+      _messageIsError = false;
     });
+  }
+
+  Future<void> _openChannelPicker() async {
+    if (_busy) return;
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => _ChannelPickerSheet(
+        specs: [for (final id in _channelOrder) _channels[id]!],
+        activeAdapterId: _activeAdapterId,
+        countsByChannel: {
+          for (final id in _channelOrder)
+            id: _accountsByChannel[id]?.length ?? 0,
+        },
+      ),
+    );
+    if (selected != null && mounted) {
+      _selectChannel(selected);
+    }
   }
 
   ChannelAdapter? _adapterFor(String adapterId) {
@@ -78,33 +174,52 @@ class _HomePageState extends ConsumerState<HomePage> {
     final device = ref.read(deviceProvider).value;
     if (config == null || device == null) return null;
     final dio = ref.read(dioProvider);
-    if (adapterId == OfficialNeteaseAdapter.id) {
-      return OfficialNeteaseAdapter(
-        device: device,
-        mpay: NeteaseMpayOfficial(dio),
-        vault: ref.read(vaultProvider),
-      );
+    switch (adapterId) {
+      case OfficialNeteaseAdapter.id:
+        return OfficialNeteaseAdapter(
+          device: device,
+          mpay: NeteaseMpayOfficial(dio),
+          vault: ref.read(vaultProvider),
+        );
+      case MyappQqAdapter.id:
+        final entry = config.channel('myapp');
+        if (entry == null) return null;
+        return MyappQqAdapter(
+          entry: entry,
+          device: device,
+          sauth: NeteaseSauth(dio),
+          ysdk: YsdkQq(dio),
+        );
+      case BilibiliAdapter.id:
+        final entry = config.channel(BilibiliAdapter.id);
+        if (entry == null) return null;
+        return BilibiliAdapter(
+          entry: entry,
+          device: device,
+          sauth: NeteaseSauth(dio),
+        );
+      default:
+        return null;
     }
-    if (adapterId == MyappQqAdapter.id) {
-      final entry = config.channel('myapp');
-      if (entry == null) return null;
-      return MyappQqAdapter(
-        entry: entry,
-        device: device,
-        sauth: NeteaseSauth(dio),
-        ysdk: YsdkQq(dio),
-      );
+  }
+
+  void _promoteLocalAccount(String adapterId, SavedSession saved) {
+    final list = _accountsByChannel.putIfAbsent(adapterId, () => []);
+    list.removeWhere((item) => item.session.openid == saved.session.openid);
+    list.insert(0, saved);
+  }
+
+  Future<void> _loginCurrentChannel() {
+    switch (_activeAdapterId) {
+      case OfficialNeteaseAdapter.id:
+        return _loginOfficial();
+      case BilibiliAdapter.id:
+        return _loginBilibili();
+      case MyappQqAdapter.id:
+        return _loginQq();
+      default:
+        return Future.value();
     }
-    if (adapterId == BilibiliAdapter.id) {
-      final entry = config.channel(BilibiliAdapter.id);
-      if (entry == null) return null;
-      return BilibiliAdapter(
-        entry: entry,
-        device: device,
-        sauth: NeteaseSauth(dio),
-      );
-    }
-    return null;
   }
 
   Future<void> _loginOfficial() async {
@@ -114,6 +229,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     setState(() {
       _busy = true;
       _message = null;
+      _messageIsError = false;
     });
     try {
       final result = await OfficialLoginPage.open(context, adapter: adapter);
@@ -127,11 +243,17 @@ class _HomePageState extends ConsumerState<HomePage> {
           );
       if (!mounted) return;
       setState(() {
-        _accounts[adapter.adapterId] = result;
+        _promoteLocalAccount(adapter.adapterId, result);
         _message = '官方服登录成功，凭据已存入 Keystore。';
+        _messageIsError = false;
       });
     } catch (e) {
-      if (mounted) setState(() => _message = '官方服登录失败: $e');
+      if (mounted) {
+        setState(() {
+          _message = '官方服登录失败: $e';
+          _messageIsError = true;
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -143,6 +265,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     setState(() {
       _busy = true;
       _message = null;
+      _messageIsError = false;
     });
     try {
       final cb = await QqOAuthPage.open(
@@ -155,6 +278,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         setState(() {
           _busy = false;
           _message = '已取消登录。';
+          _messageIsError = false;
         });
         return;
       }
@@ -165,6 +289,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         openid: session.openid,
       );
       if (!mounted) return;
+      final saved = (session: session, nickname: nick);
       await ref
           .read(vaultProvider)
           .saveSession(
@@ -174,16 +299,18 @@ class _HomePageState extends ConsumerState<HomePage> {
           );
       if (!mounted) return;
       setState(() {
-        _accounts[adapter.adapterId] = (session: session, nickname: nick);
+        _promoteLocalAccount(adapter.adapterId, saved);
         _busy = false;
         final days = (session.atkExpire / 86400).toStringAsFixed(1);
         _message = '登录成功，凭据已存入 Keystore（有效期约 $days 天）。';
+        _messageIsError = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _busy = false;
         _message = '登录失败: $e';
+        _messageIsError = true;
       });
     }
   }
@@ -194,6 +321,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     setState(() {
       _busy = true;
       _message = null;
+      _messageIsError = false;
     });
     try {
       final result = await BilibiliLoginPage.open(
@@ -211,11 +339,112 @@ class _HomePageState extends ConsumerState<HomePage> {
           );
       if (!mounted) return;
       setState(() {
-        _accounts[adapter.adapterId] = result;
+        _promoteLocalAccount(adapter.adapterId, result);
         _message = '哔哩哔哩登录成功，凭据已存入 Keystore。';
+        _messageIsError = false;
       });
     } catch (e) {
-      if (mounted) setState(() => _message = '哔哩哔哩登录失败: $e');
+      if (mounted) {
+        setState(() {
+          _message = '哔哩哔哩登录失败: $e';
+          _messageIsError = true;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _activateAccount(SavedSession target) async {
+    if (_busy) return;
+    if (_activeAccount?.session.openid == target.session.openid) return;
+    final adapterId = _activeAdapterId;
+    setState(() {
+      _busy = true;
+      _message = null;
+      _messageIsError = false;
+    });
+    try {
+      await ref
+          .read(vaultProvider)
+          .setActiveAccount(
+            adapterId: adapterId,
+            openid: target.session.openid,
+          );
+      if (!mounted) return;
+      setState(() {
+        _promoteLocalAccount(adapterId, target);
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _message = '切换账号失败，请重试。';
+          _messageIsError = true;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _confirmAndDeleteAccount(SavedSession target) async {
+    if (_busy) return;
+    final label = _displayName(target);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        final cs = Theme.of(context).colorScheme;
+        return AlertDialog(
+          title: const Text('删除账号'),
+          content: Text(
+            '确定要删除「$label」的本地凭据吗？\n\n'
+            '仅移除本机保存记录，不影响当前渠道及其他渠道的其余账号，也不会让服务端凭据失效。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: cs.error,
+                foregroundColor: cs.onError,
+                minimumSize: const Size(0, 42),
+              ),
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('确认删除'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+
+    final adapterId = _activeAdapterId;
+    setState(() {
+      _busy = true;
+      _message = null;
+      _messageIsError = false;
+    });
+    try {
+      await ref
+          .read(vaultProvider)
+          .delete(adapterId: adapterId, openid: target.session.openid);
+      if (!mounted) return;
+      setState(() {
+        _accountsByChannel[adapterId]?.removeWhere(
+          (item) => item.session.openid == target.session.openid,
+        );
+        _message = '已删除「$label」的本地记录。';
+        _messageIsError = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _message = '无法更新本地账号记录，请重试。';
+          _messageIsError = true;
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -223,11 +452,14 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   Future<void> _scan() async {
     final adapter = _adapterFor(_activeAdapterId);
-    final account = _accounts[_activeAdapterId];
+    final account = _activeAccount;
     final config = ref.read(configProvider).value;
     if (adapter == null || account == null || config == null) return;
     if (!account.session.isValid) {
-      setState(() => _message = '凭据已过期，请重新登录。');
+      setState(() {
+        _message = '凭据已过期，请重新登录。';
+        _messageIsError = true;
+      });
       return;
     }
     final uuid = await ScannerPage.open(context);
@@ -243,30 +475,25 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
-  Future<void> _logout() async {
-    final adapterId = _activeAdapterId;
-    final account = _accounts[adapterId];
-    if (account == null || _busy) return;
-    setState(() {
-      _busy = true;
-      _message = null;
-    });
-    final vault = ref.read(vaultProvider);
-    try {
-      await vault.delete(adapterId: adapterId, openid: account.session.openid);
-      if (!mounted) return;
-      setState(() {
-        _accounts.remove(adapterId);
-        _message = '已删除当前账号的本地记录；其他渠道不受影响。';
-      });
-      final previous = await vault.loadLatestSession(adapterId: adapterId);
-      if (!mounted || previous == null) return;
-      setState(() => _accounts[adapterId] = previous);
-    } catch (_) {
-      if (mounted) setState(() => _message = '无法更新本地账号记录，请重试。');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+  static String _displayName(SavedSession item) {
+    final nick = item.nickname?.trim();
+    return (nick != null && nick.isNotEmpty) ? nick : item.session.openid;
+  }
+
+  static String _compactId(String openid) {
+    if (openid.length <= 18) return openid;
+    return '${openid.substring(0, 8)}…${openid.substring(openid.length - 6)}';
+  }
+
+  static String _monogram(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return '帐';
+    return String.fromCharCode(trimmed.runes.first).toUpperCase();
+  }
+
+  static Color _adaptedAccent(BuildContext context, Color base) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? Color.lerp(base, Colors.white, 0.3)! : base;
   }
 
   @override
@@ -274,141 +501,943 @@ class _HomePageState extends ConsumerState<HomePage> {
     final config = ref.watch(configProvider);
     final device = ref.watch(deviceProvider);
     final ready = !_busy && _adapterFor(_activeAdapterId) != null;
-    final cs = Theme.of(context).colorScheme;
-    final account = _accounts[_activeAdapterId];
-    final session = account?.session;
-    final valid = session?.isValid ?? false;
-    final isOfficial = _activeAdapterId == OfficialNeteaseAdapter.id;
-    final isBilibili = _activeAdapterId == BilibiliAdapter.id;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final spec = _activeSpec;
+    final accent = _adaptedAccent(context, spec.accentColor);
+    final accounts = _activeAccounts;
+    final activeAccount = _activeAccount;
+    final activeValid = activeAccount?.session.isValid ?? false;
 
     return Scaffold(
       appBar: AppBar(title: const Text('阴阳师扫码登录')),
       body: config.isLoading || device.isLoading || _restoring
           ? const Center(child: CircularProgressIndicator())
           : config.hasError || device.hasError
-          ? Center(child: Text('初始化失败: ${config.error ?? device.error}'))
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                Text('登录渠道', style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final channel in _channels.entries)
-                      ChoiceChip(
-                        label: Text(channel.value),
-                        selected: channel.key == _activeAdapterId,
-                        onSelected: _busy
-                            ? null
-                            : (_) => _selectChannel(channel.key),
-                      ),
-                  ],
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  '初始化失败: ${config.error ?? device.error}',
+                  textAlign: TextAlign.center,
                 ),
-                const SizedBox(height: 12),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '当前账号 · ${_channels[_activeAdapterId]}',
-                          style: Theme.of(context).textTheme.titleMedium,
+              ),
+            )
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+              children: [
+                _ChannelSwitcherCard(
+                  spec: spec,
+                  accent: accent,
+                  accountCount: accounts.length,
+                  enabled: !_busy,
+                  onTap: _openChannelPicker,
+                ),
+                const SizedBox(height: 14),
+                _ActiveAccountHeroCard(
+                  spec: spec,
+                  accent: accent,
+                  account: activeAccount,
+                  valid: activeValid,
+                  ready: ready,
+                  onScan: _scan,
+                  onLogin: _loginCurrentChannel,
+                ),
+                if (_busy) ...[
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: const LinearProgressIndicator(minHeight: 3),
+                  ),
+                ],
+                if (_message != null) ...[
+                  const SizedBox(height: 12),
+                  _StatusBanner(message: _message!, isError: _messageIsError),
+                ],
+                if (accounts.isNotEmpty) ...[
+                  const SizedBox(height: 22),
+                  Row(
+                    children: [
+                      Text(
+                        '已保存账号',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
                         ),
-                        const SizedBox(height: 8),
-                        if (session == null)
-                          const Text('未登录')
-                        else ...[
-                          Text(account?.nickname ?? session.openid),
-                          Text(
-                            'openid: ${session.openid}',
-                            style: const TextStyle(fontSize: 12),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainerHighest.withValues(
+                            alpha: 0.75,
                           ),
-                          Text(
-                            valid ? '凭据有效' : '凭据已过期，请重新登录',
-                            style: TextStyle(
-                              color: valid ? cs.primary : cs.error,
-                              fontSize: 12,
-                            ),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${accounts.length}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      FilledButton.tonalIcon(
+                        onPressed: ready ? _loginCurrentChannel : null,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 36),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          textStyle: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        icon: const Icon(
+                          Icons.person_add_alt_1_rounded,
+                          size: 16,
+                        ),
+                        label: const Text('添加账号'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Card(
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < accounts.length; i++) ...[
+                          if (i > 0) const Divider(indent: 64),
+                          _AccountListTile(
+                            account: accounts[i],
+                            isActive: i == 0,
+                            accent: accent,
+                            enabled: !_busy,
+                            onSelect: () => _activateAccount(accounts[i]),
+                            onDelete: () =>
+                                _confirmAndDeleteAccount(accounts[i]),
                           ),
                         ],
-                        const SizedBox(height: 8),
-                        Text(
-                          '设备 udid: ${device.value?.udid ?? '-'}',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        Text(
-                          device.value?.source == DeviceIdSource.androidId
-                              ? '来源：设备固有 ANDROID_ID（卸载重装不变）'
-                              : '来源：本机生成（重装可能变化）',
-                          style: TextStyle(fontSize: 11, color: cs.outline),
-                        ),
                       ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: ready
-                      ? (isOfficial
-                            ? _loginOfficial
-                            : isBilibili
-                            ? _loginBilibili
-                            : _loginQq)
-                      : null,
-                  icon: Icon(
-                    isOfficial ? Icons.open_in_new : Icons.qr_code_2,
-                  ),
-                  label: Text(
-                    isOfficial
-                        ? (session == null
-                              ? '登录官方服（网易大神授权）'
-                              : '重新登录官方服（网易大神授权）')
-                        : (session == null
-                              ? '登录当前渠道（扫码授权）'
-                              : '重新登录当前渠道（扫码授权）'),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  isOfficial
-                      ? '将拉起正版「网易大神」App 完成授权：本应用不会接触你的网易密码或验证码。'
-                      : isBilibili
-                      ? '使用哔哩哔哩 App 扫码授权。'
-                      : '仅支持扫码授权：本 App 不会要求你输入 QQ 账号密码。',
-                  style: TextStyle(fontSize: 12, color: cs.outline),
-                ),
-                const SizedBox(height: 12),
-                FilledButton.tonalIcon(
-                  onPressed: ready && valid ? _scan : null,
-                  icon: const Icon(Icons.qr_code_scanner),
-                  label: const Text('扫码登录 PC 端'),
-                ),
-                const SizedBox(height: 12),
-                if (session != null)
-                  TextButton(
-                    onPressed: _busy ? null : _logout,
-                    child: const Text('删除当前账号的本地记录'),
-                  ),
-                if (_busy)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 16),
-                    child: LinearProgressIndicator(),
-                  ),
-                if (_message != null)
+                  const SizedBox(height: 8),
                   Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: Text(_message!),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(
+                      spec.loginHint,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                        height: 1.4,
+                      ),
+                    ),
                   ),
-                const SizedBox(height: 24),
-                Text(
-                  '安全提醒：不要在不信任的网络（如公共 Wi-Fi）下使用；'
-                  '不要给陌生人扫码。删除本地记录不等于服务端凭据失效。',
-                  style: TextStyle(fontSize: 12, color: cs.outline),
+                ],
+                const SizedBox(height: 22),
+                _DeviceAndSecurityFooter(device: device.value),
+              ],
+            ),
+    );
+  }
+}
+
+class _ChannelSwitcherCard extends StatelessWidget {
+  const _ChannelSwitcherCard({
+    required this.spec,
+    required this.accent,
+    required this.accountCount,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final _ChannelSpec spec;
+  final Color accent;
+  final int accountCount;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final countLabel = accountCount > 0 ? '已存 $accountCount 个账号' : '未添加账号';
+
+    return Card(
+      key: const Key('channel_switcher'),
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: Icon(spec.icon, color: accent, size: 22),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          spec.name,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accountCount > 0
+                                ? accent.withValues(alpha: 0.12)
+                                : cs.surfaceContainerHighest.withValues(
+                                    alpha: 0.7,
+                                  ),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            countLabel,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: accountCount > 0
+                                  ? accent
+                                  : cs.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      spec.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '切换',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: cs.onSurface,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 18,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChannelPickerSheet extends StatelessWidget {
+  const _ChannelPickerSheet({
+    required this.specs,
+    required this.activeAdapterId,
+    required this.countsByChannel,
+  });
+
+  final List<_ChannelSpec> specs;
+  final String activeAdapterId;
+  final Map<String, int> countsByChannel;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '切换登录渠道',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '各渠道账号独立保存，可随时切换使用',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            for (var i = 0; i < specs.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              _ChannelOptionTile(
+                spec: specs[i],
+                selected: specs[i].id == activeAdapterId,
+                count: countsByChannel[specs[i].id] ?? 0,
+                onTap: () => Navigator.of(context).pop(specs[i].id),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ChannelOptionTile extends StatelessWidget {
+  const _ChannelOptionTile({
+    required this.spec,
+    required this.selected,
+    required this.count,
+    required this.onTap,
+  });
+
+  final _ChannelSpec spec;
+  final bool selected;
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final accent = _HomePageState._adaptedAccent(context, spec.accentColor);
+    final countText = count > 0 ? '已存 $count 个' : '未添加';
+
+    return Material(
+      color: selected
+          ? accent.withValues(alpha: 0.08)
+          : cs.surfaceContainerHighest.withValues(alpha: 0.3),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: selected
+              ? accent.withValues(alpha: 0.55)
+              : cs.outlineVariant.withValues(alpha: 0.45),
+          width: selected ? 1.2 : 0.8,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(spec.icon, color: accent, size: 21),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          spec.name,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: count > 0
+                                ? accent.withValues(alpha: 0.12)
+                                : cs.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            countText,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: count > 0 ? accent : cs.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      spec.subtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (selected)
+                Icon(Icons.check_circle_rounded, color: accent, size: 22)
+              else
+                Icon(
+                  Icons.circle_outlined,
+                  color: cs.outlineVariant,
+                  size: 20,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActiveAccountHeroCard extends StatelessWidget {
+  const _ActiveAccountHeroCard({
+    required this.spec,
+    required this.accent,
+    required this.account,
+    required this.valid,
+    required this.ready,
+    required this.onScan,
+    required this.onLogin,
+  });
+
+  final _ChannelSpec spec;
+  final Color accent;
+  final SavedSession? account;
+  final bool valid;
+  final bool ready;
+  final VoidCallback onScan;
+  final VoidCallback onLogin;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Card(
+      key: const Key('active_account_hero'),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: account != null
+              ? accent.withValues(alpha: isDark ? 0.35 : 0.25)
+              : cs.outlineVariant.withValues(alpha: isDark ? 0.45 : 0.72),
+          width: 0.9,
+        ),
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              accent.withValues(alpha: isDark ? 0.14 : 0.06),
+              (theme.cardTheme.color ?? cs.surface).withValues(alpha: 0),
+            ],
+          ),
+        ),
+        padding: const EdgeInsets.all(18),
+        child: account == null
+            ? _buildEmptyState(context, theme, cs)
+            : _buildActiveState(context, theme, cs, account!),
+      ),
+    );
+  }
+
+  Widget _buildEmptyState(
+    BuildContext context,
+    ThemeData theme,
+    ColorScheme cs,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 50,
+              height: 50,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Icon(spec.icon, color: accent, size: 26),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '尚未添加${spec.name}账号',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '授权后即可一键扫描 PC 端二维码登录',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        FilledButton.icon(
+          onPressed: ready ? onLogin : null,
+          icon: Icon(
+            spec.id == OfficialNeteaseAdapter.id
+                ? Icons.open_in_new_rounded
+                : Icons.qr_code_2_rounded,
+          ),
+          label: Text(spec.loginButtonLabel),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          spec.loginHint,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: cs.onSurfaceVariant,
+            height: 1.4,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildActiveState(
+    BuildContext context,
+    ThemeData theme,
+    ColorScheme cs,
+    SavedSession active,
+  ) {
+    final name = _HomePageState._displayName(active);
+    final compactId = _HomePageState._compactId(active.session.openid);
+    final statusBg = valid
+        ? const Color(0xFF1B8A5A).withValues(alpha: 0.14)
+        : cs.errorContainer.withValues(alpha: 0.9);
+    final statusFg = valid
+        ? (theme.brightness == Brightness.dark
+              ? const Color(0xFF6EE7B7)
+              : const Color(0xFF146C43))
+        : cs.onErrorContainer;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Container(
+              width: 50,
+              height: 50,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: accent.withValues(alpha: 0.3)),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                _HomePageState._monogram(name),
+                style: theme.textTheme.titleLarge?.copyWith(
+                  color: accent,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    'ID: $compactId',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: statusBg,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    valid
+                        ? Icons.check_circle_rounded
+                        : Icons.schedule_rounded,
+                    size: 14,
+                    color: statusFg,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    valid ? '凭据有效' : '凭据已过期',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: statusFg,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        FilledButton.icon(
+          onPressed: ready && valid ? onScan : null,
+          icon: const Icon(Icons.qr_code_scanner_rounded),
+          label: const Text('扫码登录 PC 端'),
+        ),
+        if (!valid) ...[
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: ready ? onLogin : null,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: Text('重新授权（${spec.name}）'),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _AccountListTile extends StatelessWidget {
+  const _AccountListTile({
+    required this.account,
+    required this.isActive,
+    required this.accent,
+    required this.enabled,
+    required this.onSelect,
+    required this.onDelete,
+  });
+
+  final SavedSession account;
+  final bool isActive;
+  final Color accent;
+  final bool enabled;
+  final VoidCallback onSelect;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final name = _HomePageState._displayName(account);
+    final compactId = _HomePageState._compactId(account.session.openid);
+    final valid = account.session.isValid;
+
+    return InkWell(
+      onTap: enabled && !isActive ? onSelect : null,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 11, 6, 11),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: isActive
+                    ? accent.withValues(alpha: 0.14)
+                    : cs.surfaceContainerHighest.withValues(alpha: 0.7),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                _HomePageState._monogram(name),
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: isActive ? accent : cs.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            fontWeight: isActive
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (isActive) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.13),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '当前使用',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: accent,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          compactId,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        valid ? '· 有效' : '· 已过期',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: valid ? cs.onSurfaceVariant : cs.error,
+                          fontWeight: valid ? FontWeight.w500 : FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (isActive)
+              Padding(
+                padding: const EdgeInsets.only(right: 2),
+                child: Icon(Icons.check_rounded, size: 18, color: accent),
+              ),
+            IconButton(
+              onPressed: enabled ? onDelete : null,
+              icon: const Icon(Icons.delete_outline_rounded, size: 20),
+              tooltip: '删除账号',
+              color: cs.onSurfaceVariant,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusBanner extends StatelessWidget {
+  const _StatusBanner({required this.message, required this.isError});
+
+  final String message;
+  final bool isError;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final bg = isError
+        ? cs.errorContainer.withValues(alpha: 0.85)
+        : cs.secondaryContainer.withValues(alpha: 0.75);
+    final fg = isError ? cs.onErrorContainer : cs.onSecondaryContainer;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            isError ? Icons.error_outline_rounded : Icons.info_outline_rounded,
+            size: 18,
+            color: fg,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: fg,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DeviceAndSecurityFooter extends StatelessWidget {
+  const _DeviceAndSecurityFooter({required this.device});
+
+  final DeviceProfile? device;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final sourceText = device?.source == DeviceIdSource.androidId
+        ? '来源：设备固有 ANDROID_ID（卸载重装不变）'
+        : '来源：本机生成（重装可能变化）';
+
+    return Card(
+      color: cs.surfaceContainerHighest.withValues(alpha: 0.38),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.smartphone_rounded,
+                  size: 17,
+                  color: cs.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '设备 udid: ${device?.udid ?? '-'}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cs.onSurface,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        sourceText,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 10),
+              child: Divider(),
+            ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.shield_outlined,
+                  size: 17,
+                  color: cs.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '安全提醒：不要在不信任的网络（如公共 Wi-Fi）下使用；'
+                    '不要给陌生人扫码。删除本地记录不等于服务端凭据失效。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      height: 1.45,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

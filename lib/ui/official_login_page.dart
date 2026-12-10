@@ -154,40 +154,76 @@ class _OfficialLoginPageState extends State<OfficialLoginPage>
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     final hasPreauth = _accessToken != null && _authUri != null;
 
     return Scaffold(
       appBar: AppBar(title: const Text('官方服（网易大神授权）')),
       body: ListView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '登录说明',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '1. 本应用会向网易 MPay 申请一次性预授权码，并拉起正版「网易大神」App；\n'
+                    '2. 你只需在网易大神中点击确认授权，无需在本应用输入网易密码或验证码；\n'
+                    '3. 点击确认后直接切回本应用，系统会自动完成登录并安全保存官服凭据。',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      height: 1.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('登录说明', style: Theme.of(context).textTheme.titleMedium),
-                  const SizedBox(height: 8),
-                  const Text(
-                    '1. 本应用会向网易 MPay 申请一次性预授权码，并拉起正版「网易大神」App；\n'
-                    '2. 你只需在网易大神中点击确认授权，无需在本应用输入网易密码或验证码；\n'
-                    '3. 点击确认后直接切回本应用，系统会自动完成登录并安全保存官服凭据。',
+                  if (_busy) ...[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: const LinearProgressIndicator(minHeight: 4),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  Text(
+                    _status,
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      _error!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.error,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 16),
-          if (_busy) const LinearProgressIndicator(),
-          const SizedBox(height: 12),
-          Text(_status, style: Theme.of(context).textTheme.bodyLarge),
-          if (_error != null) ...[
-            const SizedBox(height: 10),
-            Text(_error!, style: TextStyle(color: cs.error)),
-          ],
-          const SizedBox(height: 24),
+          const SizedBox(height: 20),
           if (hasPreauth) ...[
             FilledButton.icon(
               onPressed: _busy ? null : () => _completeAuth(),

@@ -71,4 +71,102 @@ void main() {
       );
     },
   );
+
+  test(
+    'lists multiple accounts per channel ordered active-first and includes empty channels',
+    () async {
+      final vault = AccountVault();
+      await vault.saveSession(
+        adapterId: 'qq',
+        session: session('qq-1', 'atk-1'),
+        nickname: '大号',
+      );
+      await vault.saveSession(
+        adapterId: 'bilibili',
+        session: session('bili-1', 'bili-atk-1'),
+        nickname: 'B站号',
+      );
+      await vault.saveSession(
+        adapterId: 'qq',
+        session: session('qq-2', 'atk-2'),
+        nickname: '小号',
+      );
+
+      final qqList = await vault.listSessions(adapterId: 'qq');
+      expect(qqList.map((e) => e.session.openid).toList(), ['qq-2', 'qq-1']);
+      expect(qqList.map((e) => e.nickname).toList(), ['小号', '大号']);
+
+      final all = await vault.loadAllSessions(
+        adapterIds: const ['official', 'qq', 'bilibili'],
+      );
+      expect(all.keys, containsAll(['official', 'qq', 'bilibili']));
+      expect(all['official'], isEmpty);
+      expect(all['qq']?.map((e) => e.session.openid).toList(), ['qq-2', 'qq-1']);
+      expect(all['bilibili']?.map((e) => e.session.openid).toList(), ['bili-1']);
+    },
+  );
+
+  test(
+    'setActiveAccount persists active selection across reloads and is idempotent',
+    () async {
+      final vault = AccountVault();
+      await vault.saveSession(
+        adapterId: 'qq',
+        session: session('qq-1', 'atk-1'),
+        nickname: '账号一',
+      );
+      await vault.saveSession(
+        adapterId: 'qq',
+        session: session('qq-2', 'atk-2'),
+        nickname: '账号二',
+      );
+
+      await vault.setActiveAccount(adapterId: 'qq', openid: 'qq-1');
+      await vault.setActiveAccount(adapterId: 'qq', openid: 'qq-1');
+      await vault.setActiveAccount(adapterId: 'qq', openid: 'non-existent');
+
+      final reloaded = AccountVault();
+      final list = await reloaded.listSessions(adapterId: 'qq');
+      expect(list.map((e) => e.session.openid).toList(), ['qq-1', 'qq-2']);
+      expect(
+        (await reloaded.loadLatestSession(adapterId: 'qq'))?.session.openid,
+        'qq-1',
+      );
+    },
+  );
+
+  test(
+    'deleting one account retains sibling accounts in the same channel and other channels',
+    () async {
+      final vault = AccountVault();
+      await vault.saveSession(
+        adapterId: 'qq',
+        session: session('qq-1', 'atk-1'),
+        nickname: '大号',
+      );
+      await vault.saveSession(
+        adapterId: 'qq',
+        session: session('qq-2', 'atk-2'),
+        nickname: '小号',
+      );
+      await vault.saveSession(
+        adapterId: 'bilibili',
+        session: session('bili-1', 'bili-atk'),
+        nickname: 'B站号',
+      );
+
+      await vault.delete(adapterId: 'qq', openid: 'qq-2');
+
+      final qqRemaining = await vault.listSessions(adapterId: 'qq');
+      expect(qqRemaining.map((e) => e.session.openid).toList(), ['qq-1']);
+      expect(
+        (await vault.loadLatestSession(adapterId: 'qq'))?.session.openid,
+        'qq-1',
+      );
+      expect(
+        (await vault.loadLatestSession(adapterId: 'bilibili'))?.session.openid,
+        'bili-1',
+      );
+    },
+  );
 }

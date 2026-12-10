@@ -32,6 +32,15 @@ class AccountVault {
   static String _sessionKey(String adapterId, String openid) =>
       'vault.$adapterId.$openid';
 
+  static ({String adapterId, String openid})? _parseIndexEntry(String raw) {
+    final separator = raw.indexOf(':');
+    if (separator <= 0 || separator == raw.length - 1) return null;
+    return (
+      adapterId: raw.substring(0, separator),
+      openid: raw.substring(separator + 1),
+    );
+  }
+
   /// 读取本机固定的官服 MPay `device_id`（若尚未注册则为 null）。
   Future<String?> loadMpayDeviceId() async {
     final raw = await _s.read(key: _mpayDeviceIdKey);
@@ -89,6 +98,58 @@ class AccountVault {
   Future<SavedSession?> loadLatestSession({required String adapterId}) async =>
       (await loadLatestSessions(adapterIds: [adapterId]))[adapterId];
 
+  /// 按最近保存或激活的顺序返回指定渠道的全部本地账号（当前活跃账号在前）。
+  Future<List<SavedSession>> listSessions({required String adapterId}) async =>
+      (await loadAllSessions(adapterIds: [adapterId]))[adapterId] ?? const [];
+
+  /// 按最近保存或激活的顺序返回各渠道的全部本地账号。
+  Future<Map<String, List<SavedSession>>> loadAllSessions({
+    required Iterable<String> adapterIds,
+  }) async {
+    final sessions = <String, List<SavedSession>>{
+      for (final id in adapterIds) id: <SavedSession>[],
+    };
+    final seen = <String>{};
+    final ids = await listAccountIds();
+    for (final id in ids.reversed) {
+      if (!seen.add(id)) continue;
+      final parsed = _parseIndexEntry(id);
+      if (parsed == null) continue;
+      final list = sessions[parsed.adapterId];
+      if (list == null) continue;
+      final saved = await loadSession(
+        adapterId: parsed.adapterId,
+        openid: parsed.openid,
+      );
+      if (saved != null) {
+        list.add(saved);
+      }
+    }
+    return sessions;
+  }
+
+  /// 将指定账号置为该渠道当前活跃账号（幂等，跨重启持久化）。
+  Future<void> setActiveAccount({
+    required String adapterId,
+    required String openid,
+  }) async {
+    final id = '$adapterId:$openid';
+    final ids = await listAccountIds();
+    if (!ids.contains(id)) {
+      final saved = await loadSession(adapterId: adapterId, openid: openid);
+      if (saved == null) return;
+    }
+    if (ids.isNotEmpty &&
+        ids.last == id &&
+        ids.where((entry) => entry == id).length == 1) {
+      return;
+    }
+    ids
+      ..removeWhere((entry) => entry == id)
+      ..add(id);
+    await _s.write(key: _indexKey, value: jsonEncode(ids));
+  }
+
   /// 按最近保存的顺序返回各渠道的最新本地账号。
   Future<Map<String, SavedSession>> loadLatestSessions({
     required Iterable<String> adapterIds,
@@ -98,15 +159,15 @@ class AccountVault {
     final ids = await listAccountIds();
     for (final id in ids.reversed) {
       if (remaining.isEmpty) break;
-      final separator = id.indexOf(':');
-      if (separator <= 0 || separator == id.length - 1) continue;
-      final adapterId = id.substring(0, separator);
-      if (!remaining.contains(adapterId)) continue;
-      final openid = id.substring(separator + 1);
-      final saved = await loadSession(adapterId: adapterId, openid: openid);
+      final parsed = _parseIndexEntry(id);
+      if (parsed == null || !remaining.contains(parsed.adapterId)) continue;
+      final saved = await loadSession(
+        adapterId: parsed.adapterId,
+        openid: parsed.openid,
+      );
       if (saved != null) {
-        sessions[adapterId] = saved;
-        remaining.remove(adapterId);
+        sessions[parsed.adapterId] = saved;
+        remaining.remove(parsed.adapterId);
       }
     }
     return sessions;

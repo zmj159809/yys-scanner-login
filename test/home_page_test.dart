@@ -12,85 +12,157 @@ import 'package:yys_scanner_login/providers.dart';
 import 'package:yys_scanner_login/ui/home_page.dart';
 
 void main() {
-  testWidgets('switches restored channel accounts without authorizing again', (
-    tester,
-  ) async {
-    FlutterSecureStorage.setMockInitialValues({});
-    final vault = AccountVault();
-    await vault.saveSession(
-      adapterId: MyappQqAdapter.id,
-      session: MyappSession(
-        atk: 'qq-token',
-        openid: 'qq-account',
-        atkExpire: 3600,
-        issuedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      ),
-      nickname: 'QQ 测试账号',
-    );
-    await vault.saveSession(
-      adapterId: BilibiliAdapter.id,
-      session: const MyappSession(
-        atk: 'bili-token',
-        openid: 'bili-account',
-        atkExpire: 0,
-        issuedAt: 0,
-      ),
-      nickname: '哔哩哔哩测试账号',
-    );
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          configProvider.overrideWith(
-            (ref) => const ChannelConfig(
-              gameId: 'g37',
+  MyappSession validSession(String openid, String atk) => MyappSession(
+    atk: atk,
+    openid: openid,
+    atkExpire: 3600,
+    issuedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+  );
+
+  const expiredSession = MyappSession(
+    atk: 'bili-token',
+    openid: 'bili-account',
+    atkExpire: 0,
+    issuedAt: 0,
+  );
+
+  Widget buildApp(AccountVault vault) => ProviderScope(
+    overrides: [
+      configProvider.overrideWith(
+        (ref) => const ChannelConfig(
+          gameId: 'g37',
+          logKey: '',
+          channels: {
+            'myapp': ChannelEntry(
+              appChannel: 'myapp',
+              packageName: '',
               logKey: '',
-              channels: {
-                'myapp': ChannelEntry(
-                  appChannel: 'myapp',
-                  packageName: '',
-                  logKey: '',
-                ),
-                BilibiliAdapter.id: ChannelEntry(
-                  appChannel: BilibiliAdapter.id,
-                  packageName: '',
-                  logKey: '',
-                ),
-              },
-              clientVersions: ClientVersions(gv: '', gvn: '', cv: ''),
             ),
-          ),
-          deviceProvider.overrideWith(
-            (ref) => const DeviceProfile(udid: 'test'),
-          ),
-          vaultProvider.overrideWithValue(vault),
-        ],
-        child: const MaterialApp(home: HomePage()),
+            BilibiliAdapter.id: ChannelEntry(
+              appChannel: BilibiliAdapter.id,
+              packageName: '',
+              logKey: '',
+            ),
+          },
+          clientVersions: ClientVersions(gv: '', gvn: '', cv: ''),
+        ),
       ),
-    );
-    await tester.pumpAndSettle();
+      deviceProvider.overrideWith(
+        (ref) => const DeviceProfile(udid: 'test-device'),
+      ),
+      vaultProvider.overrideWithValue(vault),
+    ],
+    child: const MaterialApp(home: HomePage()),
+  );
 
-    final scan = find.widgetWithText(FilledButton, '扫码登录 PC 端');
-    final bilibili = find.widgetWithText(ChoiceChip, '哔哩哔哩');
-    final qq = find.widgetWithText(ChoiceChip, '应用宝 QQ');
-    expect(find.text('哔哩哔哩测试账号'), findsOneWidget);
-    expect(find.text('凭据已过期，请重新登录'), findsOneWidget);
-    expect(tester.widget<FilledButton>(scan).onPressed, isNull);
+  Future<void> switchChannelViaSheet(
+    WidgetTester tester,
+    String channelName,
+  ) async {
+    await tester.tap(find.byKey(const Key('channel_switcher')));
+    await tester.pumpAndSettle();
+    expect(find.text('切换登录渠道'), findsOneWidget);
+    await tester.tap(find.text(channelName).last);
+    await tester.pumpAndSettle();
+  }
 
-    await tester.tap(qq);
-    await tester.pumpAndSettle();
-    expect(find.text('QQ 测试账号'), findsOneWidget);
-    expect(find.text('哔哩哔哩测试账号'), findsNothing);
-    expect(tester.widget<FilledButton>(scan).onPressed, isNotNull);
+  testWidgets(
+    'switches channels via bottom sheet, switches active account with persistence, and deletes only the chosen account',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final vault = AccountVault();
+      await vault.saveSession(
+        adapterId: MyappQqAdapter.id,
+        session: validSession('qq-primary', 'qq-token-1'),
+        nickname: 'QQ 大号',
+      );
+      await vault.saveSession(
+        adapterId: MyappQqAdapter.id,
+        session: validSession('qq-alt', 'qq-token-2'),
+        nickname: 'QQ 小号',
+      );
+      await vault.saveSession(
+        adapterId: BilibiliAdapter.id,
+        session: expiredSession,
+        nickname: '哔哩哔哩测试账号',
+      );
 
-    await tester.tap(bilibili);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('删除当前账号的本地记录'));
-    await tester.pumpAndSettle();
-    expect(find.text('未登录'), findsOneWidget);
+      await tester.pumpWidget(buildApp(vault));
+      await tester.pumpAndSettle();
 
-    await tester.tap(qq);
-    await tester.pumpAndSettle();
-    expect(find.text('QQ 测试账号'), findsOneWidget);
-    expect(tester.widget<FilledButton>(scan).onPressed, isNotNull);
-  });
+      // Flat ChoiceChips are replaced by the channel switcher button.
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.byKey(const Key('channel_switcher')), findsOneWidget);
+
+      final hero = find.byKey(const Key('active_account_hero'));
+      final scan = find.widgetWithText(FilledButton, '扫码登录 PC 端');
+
+      // Startup restores the most recently active channel (Bilibili).
+      expect(
+        find.descendant(of: hero, matching: find.text('哔哩哔哩测试账号')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: hero, matching: find.text('凭据已过期')),
+        findsOneWidget,
+      );
+      expect(tester.widget<FilledButton>(scan).onPressed, isNull);
+
+      // Switch to QQ via the channel picker bottom sheet.
+      await switchChannelViaSheet(tester, '应用宝 QQ');
+      expect(find.text('已存 2 个账号'), findsOneWidget);
+      expect(
+        find.descendant(of: hero, matching: find.text('QQ 小号')),
+        findsOneWidget,
+      );
+      expect(find.text('QQ 大号'), findsOneWidget);
+      expect(tester.widget<FilledButton>(scan).onPressed, isNotNull);
+
+      // Switch active account within QQ to 'QQ 大号' and verify persistence.
+      await tester.tap(find.text('QQ 大号'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: hero, matching: find.text('QQ 大号')),
+        findsOneWidget,
+      );
+      final persistedOrder = await AccountVault().listSessions(
+        adapterId: MyappQqAdapter.id,
+      );
+      expect(
+        persistedOrder.map((e) => e.session.openid).toList(),
+        ['qq-primary', 'qq-alt'],
+      );
+
+      // Delete the active QQ account ('QQ 大号') through the confirmation dialog.
+      await tester.tap(find.byTooltip('删除账号').first);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: hero, matching: find.text('QQ 大号')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byTooltip('删除账号').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认删除'));
+      await tester.pumpAndSettle();
+
+      // Sibling QQ account ('QQ 小号') remains and becomes active.
+      expect(find.text('QQ 大号'), findsNothing);
+      expect(
+        find.descendant(of: hero, matching: find.text('QQ 小号')),
+        findsOneWidget,
+      );
+      expect(find.text('已存 1 个账号'), findsOneWidget);
+
+      // Other channel's saved account (Bilibili) is unaffected.
+      await switchChannelViaSheet(tester, '哔哩哔哩');
+      expect(
+        find.descendant(of: hero, matching: find.text('哔哩哔哩测试账号')),
+        findsOneWidget,
+      );
+    },
+  );
 }
