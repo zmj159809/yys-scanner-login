@@ -1,5 +1,8 @@
 package dev.yyslogin.yys_scanner_login
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -20,6 +23,29 @@ class MainActivity : FlutterActivity() {
                 "androidId" -> result.success(
                     Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
                 )
+                "launchUri" -> {
+                    val uriText = call.argument<String>("uri")
+                    if (uriText.isNullOrEmpty()) {
+                        result.error("ARG", "missing uri", null)
+                        return@setMethodCallHandler
+                    }
+                    val parsed = Uri.parse(uriText)
+                    if (parsed.scheme != "neteaseglauthlogin") {
+                        result.error("ARG", "unsupported uri scheme", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: ActivityNotFoundException) {
+                        result.success(false)
+                    } catch (_: SecurityException) {
+                        result.success(false)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

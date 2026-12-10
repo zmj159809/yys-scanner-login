@@ -28,8 +28,20 @@ class AccountVault {
   final FlutterSecureStorage _s;
 
   static const _indexKey = 'vault.index';
+  static const _mpayDeviceIdKey = 'vault.mpay.device_id';
   static String _sessionKey(String adapterId, String openid) =>
       'vault.$adapterId.$openid';
+
+  /// 读取本机固定的官服 MPay `device_id`（若尚未注册则为 null）。
+  Future<String?> loadMpayDeviceId() async {
+    final raw = await _s.read(key: _mpayDeviceIdKey);
+    return (raw != null && raw.isNotEmpty) ? raw : null;
+  }
+
+  /// 持久化固定官服 MPay `device_id`。
+  Future<void> saveMpayDeviceId(String deviceId) async {
+    await _s.write(key: _mpayDeviceIdKey, value: deviceId);
+  }
 
   Future<List<String>> listAccountIds() async {
     final raw = await _s.read(key: _indexKey);

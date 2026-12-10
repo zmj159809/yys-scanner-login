@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../channels/channel_adapter.dart';
+import '../channels/impl/official_netease_adapter.dart';
 import '../core/config/channel_config.dart';
 import '../core/protocol/http.dart';
 import '../core/protocol/netease_qr.dart';
@@ -68,32 +69,43 @@ class _ConfirmLoginSheetState extends State<ConfirmLoginSheet> {
       _ok = null;
     });
     try {
-      setState(() => _stage = '换取 unisdk 登录数据 (uni_sauth)...');
-      final channelData = await widget.adapter.buildChannelData(
-        session: widget.session,
-        gameId: widget.config.gameId,
-        versions: widget.config.clientVersions,
-      );
+      final Map<String, dynamic> res;
+      if (widget.adapter case final OfficialNeteaseAdapter official) {
+        res = await official.scanAndConfirm(
+          uuid: widget.uuid,
+          session: widget.session,
+          onStage: (s) {
+            if (mounted) setState(() => _stage = s);
+          },
+        );
+      } else {
+        setState(() => _stage = '换取 unisdk 登录数据 (uni_sauth)...');
+        final channelData = await widget.adapter.buildChannelData(
+          session: widget.session,
+          gameId: widget.config.gameId,
+          versions: widget.config.clientVersions,
+        );
 
-      setState(() => _stage = '扫码 (qrcode/scan)...');
-      final scanned = await widget.qr.scan(
-        uuid: widget.uuid,
-        channelName: widget.adapter.loginChannel,
-        gameId: widget.config.gameId,
-        versions: widget.config.clientVersions,
-      );
-      final game = (scanned.json['qrcode_info'] as Map?)?['game'] as Map?;
-      final alias = game?['game_alias']?.toString();
-      if (alias != null && alias != widget.config.gameId) {
-        throw ProtocolException('qrcode/scan', '二维码属于其它游戏: $alias');
+        setState(() => _stage = '扫码 (qrcode/scan)...');
+        final scanned = await widget.qr.scan(
+          uuid: widget.uuid,
+          channelName: widget.adapter.loginChannel,
+          gameId: widget.config.gameId,
+          versions: widget.config.clientVersions,
+        );
+        final game = (scanned.json['qrcode_info'] as Map?)?['game'] as Map?;
+        final alias = game?['game_alias']?.toString();
+        if (alias != null && alias != widget.config.gameId) {
+          throw ProtocolException('qrcode/scan', '二维码属于其它游戏: $alias');
+        }
+
+        setState(() => _stage = '确认登录 (confirm_login)...');
+        res = await widget.qr.confirmLogin(
+          channelData: channelData,
+          uuid: widget.uuid,
+          gameId: scanned.gameId,
+        );
       }
-
-      setState(() => _stage = '确认登录 (confirm_login)...');
-      final res = await widget.qr.confirmLogin(
-        channelData: channelData,
-        uuid: widget.uuid,
-        gameId: scanned.gameId,
-      );
       final code = asInt(res['code']);
       if (!mounted) return;
       setState(() {

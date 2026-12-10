@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../channels/channel_adapter.dart';
 import '../channels/impl/bilibili_adapter.dart';
 import '../channels/impl/myapp_qq_adapter.dart';
+import '../channels/impl/official_netease_adapter.dart';
 import '../channels/webview/qq_oauth_page.dart';
 import '../core/device/device_profile.dart';
 import '../core/protocol/bilibili_login.dart';
+import '../core/protocol/netease_mpay_official.dart';
 import '../core/protocol/netease_qr.dart';
 import '../core/protocol/netease_sauth.dart';
 import '../core/protocol/ysdk_qq.dart';
@@ -14,6 +16,7 @@ import '../core/storage/account_vault.dart';
 import '../providers.dart';
 import 'bilibili_login_page.dart';
 import 'confirm_login_sheet.dart';
+import 'official_login_page.dart';
 import 'scanner_page.dart';
 
 class HomePage extends ConsumerStatefulWidget {
@@ -25,12 +28,13 @@ class HomePage extends ConsumerStatefulWidget {
 
 class _HomePageState extends ConsumerState<HomePage> {
   static const _channels = {
+    OfficialNeteaseAdapter.id: '官方服',
     MyappQqAdapter.id: '应用宝 QQ',
     BilibiliAdapter.id: '哔哩哔哩',
   };
 
   final _accounts = <String, SavedSession>{};
-  String _activeAdapterId = MyappQqAdapter.id;
+  String _activeAdapterId = OfficialNeteaseAdapter.id;
   bool _busy = false;
   bool _restoring = true;
   String? _message;
@@ -74,6 +78,13 @@ class _HomePageState extends ConsumerState<HomePage> {
     final device = ref.read(deviceProvider).value;
     if (config == null || device == null) return null;
     final dio = ref.read(dioProvider);
+    if (adapterId == OfficialNeteaseAdapter.id) {
+      return OfficialNeteaseAdapter(
+        device: device,
+        mpay: NeteaseMpayOfficial(dio),
+        vault: ref.read(vaultProvider),
+      );
+    }
     if (adapterId == MyappQqAdapter.id) {
       final entry = config.channel('myapp');
       if (entry == null) return null;
@@ -94,6 +105,36 @@ class _HomePageState extends ConsumerState<HomePage> {
       );
     }
     return null;
+  }
+
+  Future<void> _loginOfficial() async {
+    final adapter =
+        _adapterFor(OfficialNeteaseAdapter.id) as OfficialNeteaseAdapter?;
+    if (adapter == null) return;
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      final result = await OfficialLoginPage.open(context, adapter: adapter);
+      if (result == null || !mounted) return;
+      await ref
+          .read(vaultProvider)
+          .saveSession(
+            adapterId: adapter.adapterId,
+            session: result.session,
+            nickname: result.nickname,
+          );
+      if (!mounted) return;
+      setState(() {
+        _accounts[adapter.adapterId] = result;
+        _message = '官方服登录成功，凭据已存入 Keystore。';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _message = '官方服登录失败: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _loginQq() async {
@@ -237,6 +278,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     final account = _accounts[_activeAdapterId];
     final session = account?.session;
     final valid = session?.isValid ?? false;
+    final isOfficial = _activeAdapterId == OfficialNeteaseAdapter.id;
     final isBilibili = _activeAdapterId == BilibiliAdapter.id;
 
     return Scaffold(
@@ -309,16 +351,30 @@ class _HomePageState extends ConsumerState<HomePage> {
                 const SizedBox(height: 16),
                 FilledButton.icon(
                   onPressed: ready
-                      ? (isBilibili ? _loginBilibili : _loginQq)
+                      ? (isOfficial
+                            ? _loginOfficial
+                            : isBilibili
+                            ? _loginBilibili
+                            : _loginQq)
                       : null,
-                  icon: const Icon(Icons.qr_code_2),
+                  icon: Icon(
+                    isOfficial ? Icons.open_in_new : Icons.qr_code_2,
+                  ),
                   label: Text(
-                    session == null ? '登录当前渠道（扫码授权）' : '重新登录当前渠道（扫码授权）',
+                    isOfficial
+                        ? (session == null
+                              ? '登录官方服（网易大神授权）'
+                              : '重新登录官方服（网易大神授权）')
+                        : (session == null
+                              ? '登录当前渠道（扫码授权）'
+                              : '重新登录当前渠道（扫码授权）'),
                   ),
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  isBilibili
+                  isOfficial
+                      ? '将拉起正版「网易大神」App 完成授权：本应用不会接触你的网易密码或验证码。'
+                      : isBilibili
                       ? '使用哔哩哔哩 App 扫码授权。'
                       : '仅支持扫码授权：本 App 不会要求你输入 QQ 账号密码。',
                   style: TextStyle(fontSize: 12, color: cs.outline),
