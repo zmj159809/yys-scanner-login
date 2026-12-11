@@ -9,6 +9,8 @@ final configProvider = FutureProvider<ChannelConfig>((ref) => ChannelConfig.load
 
 final deviceProvider = FutureProvider<DeviceProfile>((ref) => DeviceProfile.loadOrCreate());
 
-final dioProvider = Provider((ref) => Http.create());
+final dioProvider = Provider(
+  (ref) => Http.create(device: ref.watch(deviceProvider).value),
+);
 
 final vaultProvider = Provider((ref) => AccountVault());

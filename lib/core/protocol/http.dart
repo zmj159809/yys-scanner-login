@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 
+import '../device/device_profile.dart';
+
 /// 统一的 HTTP 客户端。
 ///
 /// 注意（见 docs/PROTOCOL_g37.md §9）：本机若运行 fake-IP 模式代理，
@@ -10,14 +12,17 @@ class Http {
   static const androidUA =
       'Dalvik/2.1.0 (Linux; U; Android 12; M2102K1AC Build/V417IR)';
 
-  static Dio create({Duration timeout = const Duration(seconds: 20)}) {
+  static Dio create({
+    Duration timeout = const Duration(seconds: 20),
+    DeviceProfile? device,
+  }) {
     final dio = Dio(
       BaseOptions(
         connectTimeout: timeout,
         receiveTimeout: timeout,
         sendTimeout: timeout,
         responseType: ResponseType.plain,
-        headers: {'User-Agent': androidUA},
+        headers: {'User-Agent': device?.dalvikUserAgent ?? androidUA},
         // 业务错误码在 body 里（HTTP 常为 200），不要让 dio 提前抛异常。
         validateStatus: (s) => s != null && s >= 200 && s < 600,
       ),

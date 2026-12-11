@@ -172,7 +172,7 @@ class NeteaseMpayOfficial {
       'system_version': device.osVer,
       'device_name': device.deviceModel,
       'device_model': device.deviceModel,
-      'resolution': '1080*2400',
+      'resolution': device.resolution,
       'unique_id': device.udid,
       'device_type': '1',
     };
@@ -214,7 +214,7 @@ class NeteaseMpayOfficial {
       'package_name': packageName,
       'device_name': device.deviceModel,
       'system_version': device.osVer,
-      'resolution': '1080*2400',
+      'resolution': device.resolution,
       'device_model': device.deviceModel,
       'unique_id': device.udid,
     };
@@ -252,7 +252,7 @@ class NeteaseMpayOfficial {
       'package_name': packageName,
       'device_name': device.deviceModel,
       'system_version': device.osVer,
-      'resolution': '1080*2400',
+      'resolution': device.resolution,
       'device_model': device.deviceModel,
       'unique_id': device.udid,
     };

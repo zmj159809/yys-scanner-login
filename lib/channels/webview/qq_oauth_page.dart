@@ -14,12 +14,20 @@ import '../../core/protocol/ysdk_qq.dart';
 /// Cookie 隔离（IMPLEMENTATION_PLAN §4 坑位 2）：Android 的 CookieManager 是
 /// 全局单例，打开前先清空，避免上一个账号的会话串进来。
 class QqOAuthPage extends StatefulWidget {
-  const QqOAuthPage({super.key, required this.loginUrl, this.qrHint = false});
+  const QqOAuthPage({
+    super.key,
+    required this.loginUrl,
+    this.qrHint = false,
+    this.userAgent,
+  });
 
   final String loginUrl;
 
   /// 扫码形态时展示「截屏 → QQ 扫一扫 → 相册识码」指引。
   final bool qrHint;
+
+  /// 移动端 WebView User-Agent（默认回退到内置模板）。
+  final String? userAgent;
 
   static const _mobileUA =
       'Mozilla/5.0 (Linux; Android 12; M2102K1AC) AppleWebKit/537.36 '
@@ -29,6 +37,7 @@ class QqOAuthPage extends StatefulWidget {
     BuildContext context,
     String loginUrl, {
     bool qrHint = false,
+    String? userAgent,
   }) async {
     try {
       await WebViewCookieManager().clearCookies();
@@ -38,7 +47,11 @@ class QqOAuthPage extends StatefulWidget {
     if (!context.mounted) return null;
     return Navigator.of(context).push<QqCallback>(
       MaterialPageRoute(
-        builder: (_) => QqOAuthPage(loginUrl: loginUrl, qrHint: qrHint),
+        builder: (_) => QqOAuthPage(
+          loginUrl: loginUrl,
+          qrHint: qrHint,
+          userAgent: userAgent,
+        ),
       ),
     );
   }
@@ -57,7 +70,7 @@ class _QqOAuthPageState extends State<QqOAuthPage> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setUserAgent(QqOAuthPage._mobileUA)
+      ..setUserAgent(widget.userAgent ?? QqOAuthPage._mobileUA)
       ..setNavigationDelegate(
         NavigationDelegate(
           onProgress: (p) {

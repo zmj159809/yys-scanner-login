@@ -35,21 +35,37 @@ class DeviceProfile {
     this.deviceModel = 'M2102K1AC',
     this.osName = 'android',
     this.osVer = '12',
+    this.buildId = 'V417IR',
+    this.resolution = '1080*2400',
     this.appVer = '157',
     this.imei = '',
     this.countryCode = 'CN',
     this.oaid = '',
   });
 
+  static const defaultDeviceModel = 'M2102K1AC';
+  static const defaultOsVer = '12';
+  static const defaultBuildId = 'V417IR';
+  static const defaultResolution = '1080*2400';
+
   final String udid;
   final DeviceIdSource source;
   final String deviceModel;
   final String osName;
   final String osVer;
+  final String buildId;
+  final String resolution;
   final String appVer;
   final String imei;
   final String countryCode;
   final String oaid;
+
+  String get dalvikUserAgent =>
+      'Dalvik/2.1.0 (Linux; U; Android $osVer; $deviceModel Build/$buildId)';
+
+  String get mobileWebUserAgent =>
+      'Mozilla/5.0 (Linux; Android $osVer; $deviceModel) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
 
   static const _channel = MethodChannel('yys/device');
   static const _kUdid = 'device_profile.udid';
@@ -89,30 +105,71 @@ class DeviceProfile {
         'oaid': oaid,
       };
 
+  static String _pickNonEmpty(Object? raw, String fallback) {
+    final s = raw?.toString().trim();
+    return (s != null && s.isNotEmpty) ? s : fallback;
+  }
+
   static Future<DeviceProfile> loadOrCreate() async {
-    // 1) 设备固有 ID：重装不变，优先。
+    String? rawAndroidId;
+    var deviceModel = defaultDeviceModel;
+    var osVer = defaultOsVer;
+    var buildId = defaultBuildId;
+    var resolution = defaultResolution;
+
+    // 1) 优先一次读取完整真机信息（免权限）：ANDROID_ID + 机型/系统版本/Build/分辨率。
     try {
-      final raw = await _channel.invokeMethod<String>('androidId');
-      final fixed = normalizeAndroidId(raw);
-      if (fixed != null) {
-        assert(() {
-          debugPrint('[device] udid=$fixed source=android_id (重装不变)');
-          return true;
-        }());
-        return DeviceProfile(udid: fixed, source: DeviceIdSource.androidId);
+      final info = await _channel.invokeMapMethod<String, dynamic>('deviceInfo');
+      if (info != null) {
+        rawAndroidId = info['androidId']?.toString();
+        deviceModel = _pickNonEmpty(info['deviceModel'], defaultDeviceModel);
+        osVer = _pickNonEmpty(info['osVer'], defaultOsVer);
+        buildId = _pickNonEmpty(info['buildId'], defaultBuildId);
+        resolution = _pickNonEmpty(info['resolution'], defaultResolution);
       }
     } catch (_) {
-      // 非 Android 平台 / channel 不可用：走回退。
+      // 兼容旧原生实现 / 非 Android 平台：回退到仅读 androidId。
+      try {
+        rawAndroidId = await _channel.invokeMethod<String>('androidId');
+      } catch (_) {
+        // 非 Android 平台 / channel 不可用：走回退。
+      }
     }
 
-    // 2) 回退：生成一次并持久化。
+    final fixed = normalizeAndroidId(rawAndroidId);
+    if (fixed != null) {
+      assert(() {
+        debugPrint(
+          '[device] udid=$fixed source=android_id '
+          'model=$deviceModel os=$osVer build=$buildId res=$resolution',
+        );
+        return true;
+      }());
+      return DeviceProfile(
+        udid: fixed,
+        source: DeviceIdSource.androidId,
+        deviceModel: deviceModel,
+        osVer: osVer,
+        buildId: buildId,
+        resolution: resolution,
+      );
+    }
+
+    // 2) 回退：生成一次 udid 并持久化，同时保留已读到的真机硬件信息。
     final prefs = await SharedPreferences.getInstance();
     var udid = prefs.getString(_kUdid);
     if (udid == null || udid.length != 16) {
       udid = _randomHex(16);
       await prefs.setString(_kUdid, udid);
     }
-    return DeviceProfile(udid: udid, source: DeviceIdSource.generated);
+    return DeviceProfile(
+      udid: udid,
+      source: DeviceIdSource.generated,
+      deviceModel: deviceModel,
+      osVer: osVer,
+      buildId: buildId,
+      resolution: resolution,
+    );
   }
 
   static String _randomHex(int n) {
