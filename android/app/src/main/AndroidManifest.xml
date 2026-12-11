@@ -38,6 +38,12 @@
                 <data android:scheme="netease_mpay"/>
             </intent-filter>
         </activity>
+        <activity
+            android:name=".OppoLoginActivity"
+            android:exported="false"
+            android:theme="@style/NormalTheme"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|uiMode"
+            android:windowSoftInputMode="adjustResize" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

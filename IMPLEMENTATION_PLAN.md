@@ -19,6 +19,7 @@
 | **官服 MPay（网易通行证）** | ✅ **已实测打通**：「网易大神预授权 + 明文 MPay 扫码」全链路 5 步已独立验证通过（2026-12-10，见 `docs/PROTOCOL_g37.md` §6） |
 | **二维码字符串格式** | ✅ **已实测确认**：明文 URL `.../qrcode/scan?uuid=<10位数字>`，不含 game_id |
 | `qrcode/scan` 链路 | ✅ **已实测通过**：返回 `game_alias=g37`、长 ID `aecflsysdmaaaag3-g-g37` |
+| **OPPO Android 原生桥** | ✅ **已实现**：`OppoLoginActivity` + `HeytapNativeApi` mock + 二次验证子 WebView；OpenAccount/GameSDK 在 Dart 侧 |
 | **移动端方案可行性** | ✅ **已验证成立**，无需 PC 代理 / 改 hosts |
 | Flutter / JDK / Android SDK | ✅ **已装到 `D:\Android-dev`**，`flutter doctor` 全绿（见 Phase 0.5） |
 
@@ -62,6 +63,25 @@
 - `flutter test --no-pub`：**64/64 通过**（覆盖签名黄金向量、官服 MPay 全链路、B 站轮询、多账号存储、首页交互与扫码页）
 - `flutter build apk --debug`：**成功**，已安装至 Android 15 模拟器（`127.0.0.1:7555`）启动无异常
 - **官服真机登录**：全链路已实测登入 PC 桌面版；**渠道服真机 `confirm_login`**：⏳ 仍待真实渠道凭据在二次确认后实测
+
+**OPPO 网页登录现状（2026-12-11 实测）**
+
+| 环节 | 状态 | 依据 |
+| :-- | :-- | :-- |
+| 官方登录页加载 | ✅ | `OppoLoginActivity` 注入 mock 后页面完整渲染，`/login/code-phone-entry` 正常 |
+| 手机验证码登录 | ✅ 到「验证码已发送」 | 模拟器实测：填号 → 同意协议 → OPPO 真的下发了短信 |
+| 密码登录 | ✅ 请求正常发出 | `/api/idauth`、`/api/register/.../check-register` 由页面自己加密请求，mock 不参与 |
+| 登录成功回传 | ✅ 链路已确认 | 页面最终调用 `accountExternalSdk.setToken({loginResp})`，原生据此回传 Flutter |
+| 二次安全验证（滑块/短信校验） | ⏳ 待真机确认 | 只有真实账号触发风控时才会出现，模拟器无法复现 |
+
+二次安全验证的两条通道均已实现：
+`account.CallMethodExecutor`（原生请求 `authentication/auth` 拿 `verificationUrl`）与
+`vip.openAndObserveWebview`（页面直接给 URL）。密码/验证码校验接口的签名算法已用线上接口验证
+（同一 payload 从 `Illegal Signature` 变为参数校验错误，说明签名正确）。
+
+> 页面失败时不会再「静默无反应」：原生会把页面 `common.toast` / `vip.makeToast` 的文案显示成
+> Toast 与底部状态行，长按标题栏「OPPO 账号登录」可复制最近 200 条桥接事件（敏感字段只记键名）。
+> 若真机仍卡在安全验证，请把该诊断内容发回，即可定位到具体是哪个方法返回结构不符。
 
 **三处对原计划技术选型的偏离（均有实测理由）**
 
@@ -210,7 +230,7 @@ flowchart LR
 3. **明文 HTTP 例外**：全部接口走 HTTPS；仅 4399 的登录/回调域名（`m.4399api.com`、`ptlogin.4399.com`）保留最小化明文放行。其余请求严格校验 HTTPS 证书。
 4. **`g37` 专属兼容逻辑**：
    - **华为**：`extra_data.sdk_info` 必须包含 `transtition_version: 1`、`openId`、`accessToken`；`SAUTH_STR` 做 URL 编码；支持多子账号切换。
-   - **OPPO**：`SAUTH_STR` 中 `sessionid` 必须 URL 编码（防 `+` 号变空格），而 `SAUTH_JSON` 保持原样；主 WebView 需支持 `HeytapNativeApi` 与风控二次验证子 WebView。
+   - **OPPO**：`SAUTH_STR` 中 `sessionid` 必须 URL 编码（防 `+` 号变空格），而 `SAUTH_JSON` 保持原样；Android 侧已改为原生 `OppoLoginActivity`，通过 document-start 注入 `HeytapNativeApi` mock，并用子 WebView 处理风控二次验证。
    - **4399**：回调页 `/openapi/oauth-callback.html` 需在 `onPageFinished` 通过 JS 读取 `document.body.innerText`，并在刷新时保留初次获取的 `refresh_token`。
 
 ---
@@ -310,7 +330,7 @@ flowchart LR
 
 ### Phase 2：Tier 2 & Tier 3 渠道全量补全（2–3 周）
 - 接入 **4399、应用宝（微信 / QQ）**。
-- 接入 **OPPO**（`HeytapNativeApi` JSBridge + 二次验证弹窗 + Protobuf3 + 多子账号选择器）。
+- ✅ 接入 **OPPO**（Android 原生 `HeytapNativeApi` JSBridge + 二次验证子 WebView + 最小 Protobuf 解析 + 多角色选择器）。
 
 ### Phase 3：加固、测试与开源发布（1–2 周）
 - 补齐生物识别应用锁、Token 过期状态提示、应用内账号安全/解绑指引。
@@ -319,10 +339,12 @@ flowchart LR
 
 ### 2026-12-11 渠道补全进展
 
-- 已实现（待真实账号端到端验收）：应用宝微信、荣耀、华为、vivo、4399 的协议层与登录 UI。
+- 已实现（待真实账号端到端验收）：应用宝微信、荣耀、华为、vivo、OPPO、4399 的协议层与登录 UI。
 - 小米渠道已于 2026-12 停服，入口与配置已下线（协议代码保留，不再接线）。
 - 已同步上游 `b3173de` 中已有的账号二维码 / ServiceToken / Cookie 会话新版流程。
-- 仍待完成：OPPO。其网页登录依赖原生 `HeytapNativeApi` 子 WebView 与
-  `CallMethodExecutor` 回调，`webview_flutter` 无法直接复现；需要单独做
-  Android 原生 WebView bridge 后再接 OpenAccount + GameSDK。
+- ✅ OPPO 已接入：新增 Android 原生 `OppoLoginActivity`，负责 `HeytapNativeApi`
+  mock、`CallMethodExecutor` 二次验证子 WebView 与 `loginResp` 回传；
+  Dart 侧负责 OpenAccount `authorize` / `token/refresh` 与 GameSDK `sign2`。
+  国区 OPPO 页面不提供一键授权，首版使用官方网页的手机验证码 / 账号密码登录，
+  仍需真实 OPPO 账号完成端到端验收。
 - 新增 `MyappSession.extra` 作为渠道私有凭据容器，统一写入 Keystore/Keychain。

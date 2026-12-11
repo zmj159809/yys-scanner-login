@@ -33,6 +33,7 @@ Future<Map<String, Object?>> buildChannelUnisdkData({
   bool includeJsonGetAccessToken = true,
   bool includeJsonRealname = true,
   bool encodeSauthValues = false,
+  Set<String> encodeSauthFields = const {},
   bool plusEncodeSauthValues = true,
   bool customEncodeBody = true,
   Map<String, Object?> topLevelExtras = const {},
@@ -69,7 +70,10 @@ Future<Map<String, Object?>> buildChannelUnisdkData({
   final joined = strData.entries
       .map((e) {
         final value = '${e.value ?? ''}';
-        final encoded = !encodeSauthValues
+        final shouldEncode = encodeSauthFields.isEmpty
+            ? encodeSauthValues
+            : encodeSauthFields.contains(e.key);
+        final encoded = !shouldEncode
             ? value
             : plusEncodeSauthValues
             ? Uri.encodeQueryComponent(value)

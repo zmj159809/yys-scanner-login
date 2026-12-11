@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -10,6 +11,7 @@ import '../channels/impl/huawei_adapter.dart';
 import '../channels/impl/m4399_adapter.dart';
 import '../channels/impl/myapp_qq_adapter.dart';
 import '../channels/impl/official_netease_adapter.dart';
+import '../channels/impl/oppo_adapter.dart';
 import '../channels/impl/vivo_adapter.dart';
 import '../channels/impl/wechat_adapter.dart';
 import '../channels/webview/qq_oauth_page.dart';
@@ -22,6 +24,7 @@ import '../core/protocol/m4399_login.dart';
 import '../core/protocol/netease_mpay_official.dart';
 import '../core/protocol/netease_qr.dart';
 import '../core/protocol/netease_sauth.dart';
+import '../core/protocol/oppo_login.dart';
 import '../core/protocol/vivo_login.dart';
 import '../core/protocol/wechat_login.dart';
 import '../core/protocol/ysdk_qq.dart';
@@ -32,6 +35,7 @@ import 'confirm_login_sheet.dart';
 import 'honor_oauth_page.dart';
 import 'm4399_login_page.dart';
 import 'official_login_page.dart';
+import 'oppo_login_page.dart';
 import 'qr_login_page.dart';
 import 'scanner_page.dart';
 import 'vivo_login_page.dart';
@@ -64,12 +68,13 @@ class HomePage extends ConsumerStatefulWidget {
 }
 
 class _HomePageState extends ConsumerState<HomePage> {
-  static const _channelOrder = [
+  static final _channelOrder = <String>[
     OfficialNeteaseAdapter.id,
     BilibiliAdapter.id,
     HuaweiAdapter.id,
     HonorAdapter.id,
     VivoAdapter.id,
+    if (defaultTargetPlatform == TargetPlatform.android) OppoAdapter.id,
     // 小米渠道已于 2026-12 停服：入口、配置与适配器接线一并下线，
     // 协议实现（xiaomi_login.dart）仍保留在仓库中以备渠道复活。
     M4399Adapter.id,
@@ -122,6 +127,15 @@ class _HomePageState extends ConsumerState<HomePage> {
       loginHint: '登录在 vivo 官方网页完成，本应用只读取登录后的会话 Cookie。',
       icon: Icons.blur_circular_rounded,
       accentColor: Color(0xFF415FFF),
+    ),
+    OppoAdapter.id: _ChannelSpec(
+      id: OppoAdapter.id,
+      name: 'OPPO',
+      subtitle: 'OPPO 官方网页登录后签发游戏会话',
+      loginButtonLabel: '使用 OPPO 账号登录',
+      loginHint: '在 OPPO 官方网页完成手机验证码或账号密码登录；国区暂不支持一键授权。',
+      icon: Icons.phone_android_rounded,
+      accentColor: Color(0xFF1D9E5C),
     ),
     M4399Adapter.id: _ChannelSpec(
       id: M4399Adapter.id,
@@ -295,6 +309,28 @@ class _HomePageState extends ConsumerState<HomePage> {
         final entry = config.channel(VivoAdapter.id);
         if (entry == null) return null;
         return VivoAdapter(entry: entry, device: device, sauth: sauth);
+      case OppoAdapter.id:
+        final entry = config.channel(OppoAdapter.id);
+        if (entry == null) return null;
+        final identity = await OppoDeviceIdentity.load(vault);
+        final pkgName = entry.params['oppo']?.toString().trim();
+        final login = OppoLogin(
+          dio,
+          udid: device.udid,
+          vaid: identity.vaid,
+          guid: identity.guid,
+          guidUuid: identity.guidUuid,
+          pkgName: pkgName == null || pkgName.isEmpty
+              ? entry.packageName
+              : pkgName,
+        );
+        return OppoAdapter(
+          entry: entry,
+          device: device,
+          sauth: sauth,
+          login: login,
+          vault: vault,
+        );
       case M4399Adapter.id:
         final entry = config.channel(M4399Adapter.id);
         if (entry == null) return null;
@@ -355,6 +391,8 @@ class _HomePageState extends ConsumerState<HomePage> {
         return _loginHuawei();
       case VivoAdapter.id:
         return _loginVivo();
+      case OppoAdapter.id:
+        return _loginOppo();
       case M4399Adapter.id:
         return _login4399();
       default:
@@ -577,6 +615,22 @@ class _HomePageState extends ConsumerState<HomePage> {
         context,
         adapter: adapter,
         login: VivoLogin(ref.read(dioProvider)),
+      ),
+    );
+  }
+
+  Future<void> _loginOppo() async {
+    final adapter = (await _adapterFor(OppoAdapter.id)) as OppoAdapter?;
+    if (!mounted || adapter == null) return;
+    final identity = await OppoDeviceIdentity.load(ref.read(vaultProvider));
+    if (!mounted) return;
+    await _runChannelLogin(
+      adapter,
+      () => OppoLoginPage.open(
+        context,
+        adapter: adapter,
+        login: adapter.login,
+        identity: identity,
       ),
     );
   }

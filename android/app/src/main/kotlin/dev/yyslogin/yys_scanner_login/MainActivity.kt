@@ -1,5 +1,6 @@
 package dev.yyslogin.yys_scanner_login
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -11,6 +12,9 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var pendingOppoResult: MethodChannel.Result? = null
+    private val oppoRequestCode = 0x4f50
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(
@@ -63,6 +67,62 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "yys/oppo"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "login" -> {
+                    if (pendingOppoResult != null) {
+                        result.error("BUSY", "OPPO 登录已在进行中", null)
+                        return@setMethodCallHandler
+                    }
+                    val config = call.argument<String>("config")
+                    if (config.isNullOrBlank()) {
+                        result.error("ARG", "missing config", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingOppoResult = result
+                    try {
+                        startActivityForResult(
+                            Intent(this, OppoLoginActivity::class.java)
+                                .putExtra(OppoLoginActivity.EXTRA_CONFIG, config),
+                            oppoRequestCode
+                        )
+                    } catch (e: Exception) {
+                        pendingOppoResult = null
+                        result.error("LAUNCH", e.message ?: "无法打开 OPPO 登录页", null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == oppoRequestCode) {
+            val pending = pendingOppoResult
+            pendingOppoResult = null
+            if (pending == null) return
+            when (resultCode) {
+                Activity.RESULT_OK -> pending.success(
+                    mapOf(
+                        "status" to "ok",
+                        "loginResp" to data?.getStringExtra(OppoLoginActivity.EXTRA_LOGIN_RESP).orEmpty()
+                    )
+                )
+                Activity.RESULT_CANCELED -> pending.success(mapOf("status" to "cancelled"))
+                else -> pending.success(
+                    mapOf(
+                        "status" to "error",
+                        "code" to data?.getStringExtra(OppoLoginActivity.EXTRA_ERROR_CODE),
+                        "message" to data?.getStringExtra(OppoLoginActivity.EXTRA_ERROR_MESSAGE)
+                    )
+                )
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     private fun readScreenResolution(): String? {

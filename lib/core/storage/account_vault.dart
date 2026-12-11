@@ -83,6 +83,15 @@ class AccountVault {
     return value;
   }
 
+  /// 覆盖写入渠道级固定值（例如 OPPO `guid_uuid` / `vaid`）。
+  Future<void> saveChannelValue({
+    required String channel,
+    required String field,
+    required String value,
+  }) async {
+    await _s.write(key: 'vault.channel.$channel.$field', value: value);
+  }
+
   Future<List<String>> listAccountIds() async {
     final raw = await _s.read(key: _indexKey);
     if (raw == null || raw.isEmpty) return [];
@@ -123,6 +132,23 @@ class AccountVault {
       ..add(id);
     await _s.write(key: _indexKey, value: jsonEncode(ids));
     return (session: session, nickname: nickname, customName: customName);
+  }
+
+  /// 仅更新凭据内容，保留原昵称与自定义名称。
+  Future<void> updateSession({
+    required String adapterId,
+    required MyappSession session,
+  }) async {
+    final existing = await loadSession(
+      adapterId: adapterId,
+      openid: session.openid,
+    );
+    if (existing == null) return;
+    await saveSession(
+      adapterId: adapterId,
+      session: session,
+      nickname: existing.nickname,
+    );
   }
 
   /// 修改本地显示名称。传入空白名称可恢复默认显示。

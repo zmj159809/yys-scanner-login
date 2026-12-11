@@ -582,7 +582,7 @@ GET https://service.mkey.163.com/mpay/games/aecflsysdmaaaag3-g-g37/devices/{devi
 | 华为 | `id1.cloud.huawei.com` 账号二维码 → `loginByQrCode` → `silent_token` → `gbClientApi` 游戏签名 | 🟡 纯 Dart 扫码，待真实账号验收 |
 | vivo | WebView 登录拿 `joint.vivo.com.cn` Cookie → `h5/union/get` → `h5/union/use` | 🟡 WebView + Dart 换票，待真实账号验收 |
 | 4399 | `oauth.html` 登录页 → callback JSON → `refresh_token` 恢复 | 🟡 WebView + Dart 换票，待真实账号验收 |
-| OPPO | `HeytapNativeApi` mock → `vip.onFinish`/`CallMethodExecutor` → OpenAccount `authorize` → GameSDK `sign2` + Protobuf | ⏳ 未落地，见下 |
+| OPPO | `HeytapNativeApi` mock → `vip.onFinish`/`CallMethodExecutor` → OpenAccount `authorize` → GameSDK `sign2` + Protobuf | 🟡 Android 原生桥已实现，待真实账号验收 |
 
 ### 10.1 凭据数据形状
 
@@ -597,11 +597,24 @@ Keystore/Keychain。各渠道用它保存恢复所需数据：
 | vivo | subOpenId / openToken | `cookieHeader`、`parentOpenId` |
 | 4399 | uid / 业务 state | `accessToken`、`refreshToken`、`callbackExpiresIn` |
 
-### 10.2 OPPO 未落地原因
+### 10.2 OPPO Android 落地方案
 
-OPPO 的网页登录不是普通 OAuth：页面依赖 `HeytapNativeApi` 注入、子 WebView
-校验、`CallMethodExecutor` 回调，以及后续 OpenAccount `authorize` 和
-GameSDK Protobuf。`webview_flutter` 4.x 没有多窗口/子 WebView 回调；
-`flutter_inappwebview` 6.1.5 与本项目 AGP 9.3.1 不兼容。要可靠实现需要
-Android 原生 WebView Activity 或单独维护的 popup bridge，不能在本次渠道批次里
-用一个未验证的 Dart 近似流程冒充完成。
+OPPO 网页登录依赖 `HeytapNativeApi` 注入、`vip.openAndObserveWebview`
+子 WebView、`account.CallMethodExecutor` 二次验证，以及后续 OpenAccount
+`authorize` / `token/refresh` 和 GameSDK Protobuf。`webview_flutter` 4.x
+没有 document-start 注入与子窗口回调，因此 Android 侧使用独立原生
+`OppoLoginActivity`：
+
+- WebView 使用 OPPO WebView UA，通过 `WebViewCompat.addDocumentStartJavaScript`
+  在页面脚本前注入 `HeytapNativeApi` mock；旧 WebView 回退到 onPageStarted 注入。
+- mock 通过 `OppoNativeBridge.postMessage` 把 `vip.onFinish`、
+  `account.CallMethodExecutor`、`vip.openAndObserveWebview` 等事件送回原生层。
+- 二次验证子页可能走旧版 RainbowBridge（`rainbow://JSCommonMethod:<id>/getClientContext`）。原生同时注入 `window.android.callCommonMethod`，并在 `onJsPrompt` 兜底解析 URL，随后通过 `RainbowBridge.onComplete` 返回 `getClientContext` / `getToken` / `getHeaderJson` 等结果，避免弹出系统 prompt。
+- 二次验证使用原生子 WebView；验证完成后通过 `HeytapJsApi.callback` 回传主页面。
+- 原生只负责拿到 `loginResp`；Dart 侧完成 OpenAccount 与 GameSDK，
+  因此协议签名、Protobuf 解析和多角色选择都可单元测试。
+- 国区 OPPO 外部 SDK 页面的一键授权（`OP_AUTH` / `GG`）被官方 JS 限定在
+  非中国大陆场景，首版只提供官方网页的手机验证码 / 账号密码登录。
+- `SAUTH_STR.sessionid` 是 base64 风格 ticket，可能含 `+` / `/` / `=`，
+  必须单独做 URL 编码；`SAUTH_JSON` 保持原样。
+- 所有 token 只写入 Keystore，不进入日志；Activity 结束前清理 WebView Cookie。
