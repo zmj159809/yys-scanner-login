@@ -44,7 +44,8 @@ class NeteaseSauth {
       'is_unisdk_guest': 0,
       'ip': ip,
       // 上游是字符串拼接得到的紧凑 JSON，这里保持紧凑，勿改成 pyJsonEncode。
-      'aim_info': '{"tz":"+0800","tzid":"Asia/Shanghai","aim":"$ip","country":"CN"}',
+      'aim_info':
+          '{"tz":"+0800","tzid":"Asia/Shanghai","aim":"$ip","country":"CN"}',
       'source_app_channel': appChannel,
       'source_platform': 'ad',
       'client_login_sn': _random(16, _hexDigits),
@@ -62,17 +63,26 @@ class NeteaseSauth {
     required Map<String, Object?> payload,
     required String gameId,
     required String logKey,
+    bool customEncodeBody = true,
   }) async {
     final url = uniSauthUrl(gameId);
-    // 关键：签名必须基于 customEncode 之后的字节，且发送同一份字符串。
-    final body = customEncode(payload);
+    // 关键：签名必须基于实际发送的字节。大多数渠道用 CustomEncoder（`\/`），
+    // 华为/荣耀的上游报文则用标准 JSON，不能无条件转义。
+    final body = customEncodeBody
+        ? customEncode(payload)
+        : pyJsonEncode(payload);
     final res = await dio.post<String>(
       url,
       data: body,
       options: Options(
         contentType: 'application/json',
         headers: {
-          'X-Client-Sign': calcSign(url: url, method: 'POST', body: body, key: logKey),
+          'X-Client-Sign': calcSign(
+            url: url,
+            method: 'POST',
+            body: body,
+            key: logKey,
+          ),
         },
       ),
     );
@@ -93,7 +103,8 @@ class NeteaseSauth {
         raw: text,
       );
     }
-    return jsonDecode(utf8.decode(base64.decode(encoded))) as Map<String, dynamic>;
+    return jsonDecode(utf8.decode(base64.decode(encoded)))
+        as Map<String, dynamic>;
   }
 
   /// 查询出口 IP（上游 `_get_my_ip`）。失败时回退，不阻断登录。
@@ -115,7 +126,10 @@ class NeteaseSauth {
   static String _random(int n, String alphabet) {
     final rng = Random.secure();
     return String.fromCharCodes(
-      Iterable.generate(n, (_) => alphabet.codeUnitAt(rng.nextInt(alphabet.length))),
+      Iterable.generate(
+        n,
+        (_) => alphabet.codeUnitAt(rng.nextInt(alphabet.length)),
+      ),
     );
   }
 }

@@ -447,7 +447,7 @@ GET https://service.mkey.163.com/mpay/games/aecflsysdmaaaag3-g-g37/devices/{devi
 
 > 安全卫生确认：所有实测抓包文件、临时重放脚本与真实凭据均已于测试完成后彻底销毁，本文档仅保留脱敏后的协议结构与公开客户端常量。
 
-## 7. g37 渠道配置（8 条）
+## 7. g37 渠道配置（7 条）
 
 完整参数见 `assets/game_channels_g37.json`（自 `cloudRes.json` v6.3.4-stable 提取）。
 全部渠道共用 `log_key = 67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf`。
@@ -458,10 +458,11 @@ GET https://service.mkey.163.com/mpay/games/aecflsysdmaaaag3-g-g37/devices/{devi
 | `honor_sdk` | 荣耀账号 | com.netease.onmyoji.honor | app_id=104451104, cp_id, sdk_ver=2.0.14.301 |
 | `bilibili_sdk` | 哔哩哔哩 | com.netease.onmyoji.bili | bili_game_id=166, app_key, sdk_ver=5.9.6 |
 | `nearme_vivo` | vivo账号 | com.netease.onmyoji | com.netease.onmyoji.vivo |
-| `xiaomi_app` | 小米账号 | com.netease.onmyoji | mi_2882303761517467169 |
 | `4399com` | 4399账号 | com.netease.onmyoji.m4399 | app_key=114816, sdk_ver=3.12.2 |
 | `myapp` | 应用宝（微信） | com.tencent.tmgp.yys.zqb | wx_appid=wx29b9e58996008b84, channel=1105545164 |
 | `oppo` | OPPO | com.netease.onmyoji.nearme.gamecenter | 包名同左 |
+
+> 小米渠道（`xiaomi_app`）已于 2026-12 停服：入口、配置与适配器接线已从本仓库移除。
 
 ### 关于 `myapp_qq`（修正计划中的一处误解）
 
@@ -477,7 +478,7 @@ GET https://service.mkey.163.com/mpay/games/aecflsysdmaaaag3-g-g37/devices/{devi
 ### 上游强制要求的适配器集合
 
 `channelmgr.py:532` 启动时校验：
-`xiaomi_app`、`huawei`、`nearme_vivo`、`myapp`、`oppo`、`bilibili_sdk`。
+`huawei`、`nearme_vivo`、`myapp`、`oppo`、`bilibili_sdk`。
 可据此确定 Flutter 侧的 P0 渠道优先级。
 
 ## 8. 验证进度
@@ -564,3 +565,43 @@ GET https://service.mkey.163.com/mpay/games/aecflsysdmaaaag3-g-g37/devices/{devi
 
 彻底解决方式：在代理规则里为 `+.matrix.netease.com`、`+.mkey.163.com`、
 `+.netease.com`、`+.163.com` 加 `DIRECT`，或临时关闭 TUN / 系统代理。
+
+## 10. 2026-12-11 上游同步与实现状态
+
+上游核对方式：`git ls-remote https://github.com/KKeygen/idv-login`。
+截至 2026-12-11，`main` 仍为 `b3173de16b2f11012eb94a28fc69e0167a617e56`，
+没有晚于本地参考克隆的新提交。本次“同步”指把该提交里已有的新版渠道流程
+落到 Flutter 侧，而不是追一个更新的 commit。
+
+该提交相对早先计划的增量：
+
+| 渠道 | 上游现有流程 | 本仓库状态 |
+| :-- | :-- | :-- |
+| 应用宝微信 | `ysdk.qq.com/auth/wx_scan_code_login` → 微信长轮询 → `wx_verify_code` | 🟡 纯 Dart 扫码，待真实账号验收 |
+| 荣耀 | 账号二维码 `DimensionalCode/*` → `serviceToken` → `silent_token` → 游戏中心 `aggregate/login` | 🟡 纯 Dart 扫码，待真实账号验收 |
+| 华为 | `id1.cloud.huawei.com` 账号二维码 → `loginByQrCode` → `silent_token` → `gbClientApi` 游戏签名 | 🟡 纯 Dart 扫码，待真实账号验收 |
+| vivo | WebView 登录拿 `joint.vivo.com.cn` Cookie → `h5/union/get` → `h5/union/use` | 🟡 WebView + Dart 换票，待真实账号验收 |
+| 4399 | `oauth.html` 登录页 → callback JSON → `refresh_token` 恢复 | 🟡 WebView + Dart 换票，待真实账号验收 |
+| OPPO | `HeytapNativeApi` mock → `vip.onFinish`/`CallMethodExecutor` → OpenAccount `authorize` → GameSDK `sign2` + Protobuf | ⏳ 未落地，见下 |
+
+### 10.1 凭据数据形状
+
+`MyappSession` 新增 `extra` 字段，与 `atk` 同级敏感，随账号记录写入
+Keystore/Keychain。各渠道用它保存恢复所需数据：
+
+| 渠道 | `openid` / `atk` | `extra` 关键字段 |
+| :-- | :-- | :-- |
+| 微信 | openid / atk | `rtk` 已在顶层 |
+| 荣耀 | unionToken.openId / unionToken.token | `serviceToken`、`siteId`、`accountUserId`、`deviceId` |
+| 华为 | playerId / gameAuthSign | `serviceToken`、`accessToken`、`openId`、`playerLevel`、`timestamp`、`accountId` |
+| vivo | subOpenId / openToken | `cookieHeader`、`parentOpenId` |
+| 4399 | uid / 业务 state | `accessToken`、`refreshToken`、`callbackExpiresIn` |
+
+### 10.2 OPPO 未落地原因
+
+OPPO 的网页登录不是普通 OAuth：页面依赖 `HeytapNativeApi` 注入、子 WebView
+校验、`CallMethodExecutor` 回调，以及后续 OpenAccount `authorize` 和
+GameSDK Protobuf。`webview_flutter` 4.x 没有多窗口/子 WebView 回调；
+`flutter_inappwebview` 6.1.5 与本项目 AGP 9.3.1 不兼容。要可靠实现需要
+Android 原生 WebView Activity 或单独维护的 popup bridge，不能在本次渠道批次里
+用一个未验证的 Dart 近似流程冒充完成。

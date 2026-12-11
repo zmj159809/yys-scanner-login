@@ -273,6 +273,7 @@ class MyappSession {
     this.rtk,
     this.pf = '',
     this.pfKey = '',
+    this.extra = const {},
   });
 
   final String atk;
@@ -281,6 +282,11 @@ class MyappSession {
   final String? rtk;
   final String pf;
   final String pfKey;
+
+  /// 渠道私有凭据。不同渠道的 `atk` 语义不同，渠道恢复所需的
+  /// refresh token、cookie、设备绑定 id、game ticket 等放这里。
+  /// 该字段与 [atk] 同级敏感，只能写入 Keystore/Keychain。
+  final Map<String, Object?> extra;
 
   /// TTL（秒），不是绝对到期时间。
   final int atkExpire;
@@ -300,6 +306,7 @@ class MyappSession {
         'pfKey': pfKey,
         'atk_expire': atkExpire,
         'issued_at': issuedAt,
+        'extra': extra,
       };
 
   static MyappSession fromJson(Map<String, dynamic> json) => MyappSession(
@@ -311,5 +318,6 @@ class MyappSession {
         pfKey: json['pfKey'] as String? ?? '',
         atkExpire: asInt(json['atk_expire']) ?? 0,
         issuedAt: asInt(json['issued_at']) ?? 0,
+        extra: (json['extra'] as Map?)?.cast<String, Object?>() ?? const {},
       );
 }

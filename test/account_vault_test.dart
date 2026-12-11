@@ -130,6 +130,30 @@ void main() {
   });
 
   test(
+    'saveSession writes new credentials even if the old record cannot be read',
+    () async {
+      final storage = _ReadFailingStorage();
+      final vault = AccountVault(storage: storage);
+      await vault.saveSession(
+        adapterId: 'qq',
+        session: session('qq-1', 'old-atk'),
+        nickname: '旧昵称',
+      );
+
+      storage.failingKeys.add('vault.qq.qq-1');
+      final saved = await vault.saveSession(
+        adapterId: 'qq',
+        session: session('qq-1', 'new-atk'),
+        nickname: '新昵称',
+      );
+
+      expect(saved.customName, isNull);
+      expect(storage.values['vault.qq.qq-1'], contains('new-atk'));
+      expect(storage.values['vault.index'], contains('qq:qq-1'));
+    },
+  );
+
+  test(
     'renaming preserves credentials and account order across reloads',
     () async {
       final vault = AccountVault();
@@ -216,4 +240,43 @@ void main() {
       'bili-1',
     );
   });
+}
+
+class _ReadFailingStorage extends FlutterSecureStorage {
+  final values = <String, String>{};
+  final failingKeys = <String>{};
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (failingKeys.contains(key)) {
+      throw StateError('keystore unavailable');
+    }
+    return values[key];
+  }
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (value == null) {
+      values.remove(key);
+    } else {
+      values[key] = value;
+    }
+  }
 }

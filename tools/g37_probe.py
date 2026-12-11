@@ -604,7 +604,7 @@ def main() -> int:
 
     p = sub.add_parser("probe", help="联网验证 uni_sauth 与 log_key")
     p.add_argument("--channel", default="huawei",
-                   help="huawei|xiaomi_app|nearme_vivo|bilibili_sdk|honor_sdk|4399com|myapp|oppo")
+                   help="huawei|nearme_vivo|bilibili_sdk|honor_sdk|4399com|myapp|oppo")
     p.add_argument("--udid", default="ff6030012b3b7523", help="固定设备 udid（勿随机）")
     p.add_argument("--sdk-version", default="2.2.2",
                    help="按渠道而定，且必须在网易白名单内。huawei 实测用 6.8.0.300；微信为 2.2.2")

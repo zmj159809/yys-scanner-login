@@ -108,15 +108,6 @@
       "game_id": "g37",
       "oppo": "com.netease.onmyoji.nearme.gamecenter",
       "channel": "oppo"
-    },
-    {
-      "package_name": "com.netease.onmyoji",
-      "app_channel": "xiaomi_app",
-      "log_key": "67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf",
-      "game_id": "g37",
-      "xiaomi_app": "mi_2882303761517467169",
-      "channel": "xiaomi_app",
-      "name": "小米账号"
     }
   ]
 }

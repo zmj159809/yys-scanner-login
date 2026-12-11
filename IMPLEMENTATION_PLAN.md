@@ -107,14 +107,15 @@
 ## 1. 目标与范围锁定
 
 1. **核心目标**：在手机上登录阴阳师 **官方服** 及 **全部已有渠道服**，直接扫描 PC 端 / 其他端游戏登录二维码完成确认，无需在手机安装游戏本体，也无需在 PC 端修改 `hosts` 或挂代理。
-2. **覆盖账号体系（1 条官服 + 8 份渠道服云端配置 / 9 个渠道适配器）**：
+2. **覆盖账号体系（1 条官服 + 7 份渠道服云端配置 / 8 个渠道适配器）**：
    - **官方服（1 条，`netease`）**：基于「网易大神预授权 + 明文 MPay 扫码」实现（详见 `docs/PROTOCOL_g37.md` §6），只需手机安装轻量级网易大神完成一次授权即可彻底脱离游戏大包体。
-   - **已有 `g37` 配置的渠道服（8 份云端配置）**：
+   - **已有 `g37` 配置的渠道服（7 份云端配置）**：
      - Tier 1：B站（`bilibili_sdk`）、vivo（`nearme_vivo`）、华为（`huawei`）、荣耀（`honor_sdk`）
-     - Tier 2：小米（`xiaomi_app`）、4399（`4399com`）、应用宝微信（`myapp`）、应用宝 QQ（`myapp_qq`，**复用 `myapp` 的 g37 配置**）
+     - Tier 2：4399（`4399com`）、应用宝微信（`myapp`）、应用宝 QQ（`myapp_qq`，**复用 `myapp` 的 g37 配置**）
      - Tier 3：OPPO（`oppo`）
-     - 全部 8 个渠道共用同一 `log_key = 67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf`（已提取到 `assets/game_channels_g37.json`）
-     - 上游启动时强制校验的适配器集合（`channelmgr.py:532`）：`xiaomi_app`、`huawei`、`nearme_vivo`、`myapp`、`oppo`、`bilibili_sdk` —— 可作为 Flutter 侧 P0 优先级依据
+     - 小米（`xiaomi_app`）渠道已于 2026-12 停服，本仓库不再提供入口与配置
+     - 全部 7 个渠道共用同一 `log_key = 67NZ2Sw4p_QHNoSi1XTm7fJSb0-fpQVf`（已提取到 `assets/game_channels_g37.json`）
+     - 上游启动时强制校验的适配器集合（`channelmgr.py:532`）：`huawei`、`nearme_vivo`、`myapp`、`oppo`、`bilibili_sdk` —— 可作为 Flutter 侧 P0 优先级依据
    - *(长尾扩展预留：九游 UC、360、百度、联想、果盘可通过热更新 JSON 补充 `g37` 参数后接入。)*
 
 ---
@@ -147,7 +148,7 @@ yys_scanner_login/
 ├── pubspec.yaml
 ├── android/
 │   └── app/src/main/res/xml/
-│       └── network_security_config.xml  # 仅对小米/4399 明文 HTTP 域名放行
+│       └── network_security_config.xml  # 仅对 4399 明文 HTTP 域名放行
 ├── ios/
 │   └── Runner/Info.plist                # NSExceptionDomains 最小化明文放行 + 相机/相册权限
 ├── assets/
@@ -175,7 +176,6 @@ yys_scanner_login/
     │       ├── vivo_adapter.dart
     │       ├── huawei_adapter.dart
     │       ├── honor_adapter.dart
-    │       ├── xiaomi_adapter.dart
     │       ├── m4399_adapter.dart
     │       ├── wechat_myapp_adapter.dart
     │       ├── qq_myapp_adapter.dart
@@ -207,7 +207,7 @@ flowchart LR
 ### 重点坑位规避清单
 1. **单机自扫码体验**：桌面端依赖二维码登录的渠道（华为、荣耀、B站、QQ），在手机端默认走 **WebView 密码/短信登录**；微信/QQ 若遇到仅支持扫码的场景，提供“保存二维码到相册”与外部跳转指引。
 2. **Android Cookie 隔离**：Android 的 `CookieManager` 为全局单例，打开任意渠道登录 WebView 前先清理（或按账号还原）Cookie；iOS 使用 `WKWebsiteDataStore.nonPersistent()`。
-3. **明文 HTTP 例外**：小米（`account.migc.g.mi.com`、`account.xiaomi.com`、`game.xiaomi.com`）与 4399（`m.4399api.com`）需在 Android `network_security_config.xml` 与 iOS `Info.plist` 中做**最小化域名放行**，其余请求严格校验 HTTPS 证书。
+3. **明文 HTTP 例外**：全部接口走 HTTPS；仅 4399 的登录/回调域名（`m.4399api.com`、`ptlogin.4399.com`）保留最小化明文放行。其余请求严格校验 HTTPS 证书。
 4. **`g37` 专属兼容逻辑**：
    - **华为**：`extra_data.sdk_info` 必须包含 `transtition_version: 1`、`openId`、`accessToken`；`SAUTH_STR` 做 URL 编码；支持多子账号切换。
    - **OPPO**：`SAUTH_STR` 中 `sessionid` 必须 URL 编码（防 `+` 号变空格），而 `SAUTH_JSON` 保持原样；主 WebView 需支持 `HeytapNativeApi` 与风控二次验证子 WebView。
@@ -230,7 +230,6 @@ flowchart LR
 > 3. **App 内置应急止损 / 踢设备方案**：必须在应用内 `settings_security_page.dart` 中完整收录并引导用户操作各渠道的“服务端踢下线 / 取消授权”急救流程（**仅在本地删除 App 账号记录无法使服务端凭据失效**）：
 >    - **OPPO**：OPPO 游戏中心移除其他设备 → 修改密码 → 退出账号并在真机游戏内退出切换账号 → 必要时自助冻结。
 >    - **华为**：华为应用市场开启双重验证 → 移除其他登录设备 → 改密 → **隐私中心取消对应游戏授权**。
->    - **小米 QQ**：手机 QQ → 设置 → 隐私 → 授权管理 → 解除游戏授权。
 >    - **360**：登录 `https://i.360.cn/index/wap` 执行**退出登录**，使服务端 `Q`/`T` Cookie 立即失效。
 
 ### 防风控与开源合规补充
@@ -310,10 +309,20 @@ flowchart LR
 - 落地 **官方服（网易大神预授权）** 及 **B站、vivo、华为、荣耀**。
 
 ### Phase 2：Tier 2 & Tier 3 渠道全量补全（2–3 周）
-- 接入 **小米、4399、应用宝（微信 / QQ）**。
+- 接入 **4399、应用宝（微信 / QQ）**。
 - 接入 **OPPO**（`HeytapNativeApi` JSBridge + 二次验证弹窗 + Protobuf3 + 多子账号选择器）。
 
 ### Phase 3：加固、测试与开源发布（1–2 周）
 - 补齐生物识别应用锁、Token 过期状态提示、应用内账号安全/解绑指引。
 - 编写协议层单元测试（`buildSAUTH`、HMAC-SHA256、AES/DES/RSA 加解密、QR URL 解析、OPPO `SAUTH_STR` 编码边界）。
 - 配置 GitHub Actions 自动构建 Android APK（及无签名/开源归档供 iOS 自编译），发布首个公开版本。
+
+### 2026-12-11 渠道补全进展
+
+- 已实现（待真实账号端到端验收）：应用宝微信、荣耀、华为、vivo、4399 的协议层与登录 UI。
+- 小米渠道已于 2026-12 停服，入口与配置已下线（协议代码保留，不再接线）。
+- 已同步上游 `b3173de` 中已有的账号二维码 / ServiceToken / Cookie 会话新版流程。
+- 仍待完成：OPPO。其网页登录依赖原生 `HeytapNativeApi` 子 WebView 与
+  `CallMethodExecutor` 回调，`webview_flutter` 无法直接复现；需要单独做
+  Android 原生 WebView bridge 后再接 OpenAccount + GameSDK。
+- 新增 `MyappSession.extra` 作为渠道私有凭据容器，统一写入 Keystore/Keychain。

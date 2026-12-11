@@ -11,7 +11,7 @@ class QrCodeView extends StatelessWidget {
   Widget build(BuildContext context) {
     final matrix = Encoder.encode(content, ErrorCorrectionLevel.m).matrix!;
     return Semantics(
-      label: 'Bilibili 登录二维码',
+      label: '登录二维码',
       image: true,
       child: CustomPaint(
         size: Size.square(size),

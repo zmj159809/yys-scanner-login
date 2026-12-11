@@ -85,7 +85,9 @@ class ChannelEntry {
       packageName: json['package_name'] as String? ?? '',
       logKey: json['log_key'] as String,
       displayName: json['name'] as String?,
-      params: block is Map<String, dynamic> ? block : const {},
+      params: block is Map<String, dynamic>
+          ? block
+          : (block == null ? const {} : {appChannel: block}),
     );
   }
 }

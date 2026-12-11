@@ -9,9 +9,9 @@ import '../core/qr/qr_image_decoder.dart';
 class ScannerPage extends StatefulWidget {
   const ScannerPage({super.key});
 
-  static Future<String?> open(BuildContext context) =>
-      Navigator.of(context)
-          .push<String>(MaterialPageRoute(builder: (_) => const ScannerPage()));
+  static Future<QrParseResult?> open(BuildContext context) => Navigator.of(
+    context,
+  ).push<QrParseResult>(MaterialPageRoute(builder: (_) => const ScannerPage()));
 
   @override
   State<ScannerPage> createState() => _ScannerPageState();
@@ -20,24 +20,105 @@ class ScannerPage extends StatefulWidget {
 class _ScannerPageState extends State<ScannerPage> {
   bool _busy = false;
   String? _error;
+  QrParseResult? _unverified;
   late final MobileScannerController _cameraController =
       MobileScannerController(
         formats: const [BarcodeFormat.qrCode],
         detectionSpeed: DetectionSpeed.noDuplicates,
       );
 
-  void _accept(QrParseResult r) {
-    if (!mounted || _busy) return;
+  /// 处理一次解析结果。
+  ///
+  /// 标准网易二维码直接返回；非标准格式必须停留在当前页，等用户单独点
+  /// 「仍然继续」后才允许进入确认登录流程，避免「扫到就确认」。
+  Future<void> _handleResult(
+    QrParseResult r, {
+    required bool fromGallery,
+  }) async {
+    if (!mounted) return;
     if (!r.usable) {
-      setState(() => _error = '未能从二维码中提取有效登录信息，请确认这是阴阳师 PC 端登录二维码。');
+      setState(() {
+        _busy = false;
+        _error = '未能从二维码中提取有效登录信息，请确认这是阴阳师 PC 端登录二维码。';
+      });
+      if (fromGallery) await _resumeCamera();
       return;
     }
-    _busy = true;
-    Navigator.of(context).pop(r.uuid);
+    if (!r.strictMatch) {
+      await _pauseForReview(r);
+      return;
+    }
+    setState(() => _busy = true);
+    if (!mounted) return;
+    Navigator.of(context).pop(r);
+  }
+
+  Future<void> _pauseForReview(QrParseResult r) async {
+    // 先置 busy，防止相机在 stop 完成前再次回调 _onDetect 造成重复处理。
+    if (mounted) setState(() => _busy = true);
+    try {
+      await _cameraController.stop();
+    } catch (_) {
+      // 相机未运行时 stop 也可能抛错，忽略即可。
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _unverified = r;
+      _error = null;
+    });
+    final source = [
+      r.host,
+      r.path,
+    ].whereType<String>().where((part) => part.isNotEmpty).join();
+    final proceed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        final theme = Theme.of(dialogContext);
+        final cs = theme.colorScheme;
+        return AlertDialog(
+          icon: Icon(Icons.gpp_bad_outlined, color: cs.error),
+          title: const Text('二维码来源无法验证'),
+          content: Text(
+            '这不是标准的网易 PC 端登录二维码格式。\n'
+            '识别到的地址：${source.isEmpty ? '未知' : source}\n\n'
+            '请勿扫描陌生人发来的二维码。只有确认这张码是你本人电脑刚刚生成时，才应继续。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              style: TextButton.styleFrom(foregroundColor: cs.error),
+              child: const Text('仍然继续'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('重新扫描'),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted) return;
+    if (proceed != true) {
+      _rescan();
+      return;
+    }
+    setState(() => _busy = true);
+    Navigator.of(context).pop(r);
+  }
+
+  void _rescan() {
+    setState(() {
+      _unverified = null;
+      _busy = false;
+      _error = null;
+    });
+    _resumeCamera();
   }
 
   void _onDetect(BarcodeCapture capture) {
-    if (_busy) return;
+    if (_busy || _unverified != null) return;
     String? raw;
     for (final barcode in capture.barcodes) {
       final value = barcode.rawValue;
@@ -47,7 +128,7 @@ class _ScannerPageState extends State<ScannerPage> {
       }
     }
     if (raw == null || raw.isEmpty) return;
-    _accept(NeteaseQr.parse(raw));
+    _handleResult(NeteaseQr.parse(raw), fromGallery: false);
   }
 
   void _onCameraError(Object error, StackTrace stackTrace) {
@@ -63,9 +144,11 @@ class _ScannerPageState extends State<ScannerPage> {
 
   /// 从相册取图并离线解码。限制最长边 1920，控制解码时间和内存占用。
   Future<void> _pick(ImageSource source) async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
+      _unverified = null;
     });
     try {
       await _cameraController.stop();
@@ -75,8 +158,8 @@ class _ScannerPageState extends State<ScannerPage> {
         maxHeight: 1920,
       );
       if (file == null) {
-        await _resumeCamera();
         if (mounted) setState(() => _busy = false);
+        await _resumeCamera();
         return;
       }
       final bytes = await file.readAsBytes();
@@ -90,7 +173,11 @@ class _ScannerPageState extends State<ScannerPage> {
         await _resumeCamera();
         return;
       }
-      _accept(NeteaseQr.parse(text));
+      // 先释放 _busy，再交给 _handleResult；否则相册识别结果会被 busy 检查吞掉，
+      // 页面会永远停在「正在本地识别二维码…」。
+      if (!mounted) return;
+      setState(() => _busy = false);
+      await _handleResult(NeteaseQr.parse(text), fromGallery: true);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -217,7 +304,7 @@ class _ScannerPageState extends State<ScannerPage> {
             title: '从相册选择二维码',
             subtitle: '导入已保存的 PC 端二维码截图进行离线识别',
             primary: false,
-            enabled: !_busy,
+            enabled: !_busy && _unverified == null,
             onTap: () => _pick(ImageSource.gallery),
           ),
           if (_busy) ...[
@@ -305,7 +392,8 @@ class _ScannerPageState extends State<ScannerPage> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    '识别成功后会返回应用并弹出确认登录面板。只有在面板中确认后才会向游戏发送登录请求。',
+                    '识别成功后会返回应用并弹出确认登录面板，展示服务端核验的游戏与二维码生成端。'
+                    '只有在面板中确认后才会向游戏发送登录请求。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: cs.onSurfaceVariant,
                       height: 1.45,

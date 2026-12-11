@@ -47,13 +47,40 @@ class AccountVault {
 
   /// 读取本机固定的官服 MPay `device_id`（若尚未注册则为 null）。
   Future<String?> loadMpayDeviceId() async {
-    final raw = await _s.read(key: _mpayDeviceIdKey);
+    final String? raw;
+    try {
+      raw = await _s.read(key: _mpayDeviceIdKey);
+    } catch (_) {
+      // Keystore/Keychain 读取失败时按未注册处理，让登录流程重新注册设备。
+      return null;
+    }
     return (raw != null && raw.isNotEmpty) ? raw : null;
   }
 
   /// 持久化固定官服 MPay `device_id`。
   Future<void> saveMpayDeviceId(String deviceId) async {
     await _s.write(key: _mpayDeviceIdKey, value: deviceId);
+  }
+
+  /// 读取或生成渠道专用设备标识。
+  ///
+  /// 华为/荣耀/4399/OPPO 等渠道要求同一账号在多次登录间复用同一个设备号；
+  /// 这些值不是可再生的公开参数，必须和凭据一样写入安全存储。
+  Future<String> loadOrCreateChannelValue({
+    required String channel,
+    required String field,
+    required String Function() create,
+  }) async {
+    final key = 'vault.channel.$channel.$field';
+    try {
+      final saved = await _s.read(key: key);
+      if (saved != null && saved.isNotEmpty) return saved;
+    } catch (_) {
+      // Keystore 暂时不可读时仍允许生成新值，登录成功后会覆盖写入。
+    }
+    final value = create();
+    await _s.write(key: key, value: value);
+    return value;
   }
 
   Future<List<String>> listAccountIds() async {
@@ -72,11 +99,17 @@ class AccountVault {
     String? nickname,
   }) async {
     final id = '$adapterId:${session.openid}';
-    final existing = await loadSession(
-      adapterId: adapterId,
-      openid: session.openid,
-    );
-    final customName = existing?.customName;
+    // 旧记录若因 Keystore 密钥失效而不可读，只是拿不到 customName，
+    // 不能让整次重新登录写入失败。索引读失败仍会抛出，避免静默覆盖索引。
+    String? customName;
+    try {
+      customName = (await loadSession(
+        adapterId: adapterId,
+        openid: session.openid,
+      ))?.customName;
+    } catch (_) {
+      customName = null;
+    }
     await _s.write(
       key: _sessionKey(adapterId, session.openid),
       value: jsonEncode({

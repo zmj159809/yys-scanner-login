@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <!-- 4399 登录页/回调历史上仍有 HTTP 形态，保留最小化明文放行。 -->
+        <domain includeSubdomains="true">m.4399api.com</domain>
+        <domain includeSubdomains="true">ptlogin.4399.com</domain>
+    </domain-config>
+</network-security-config>

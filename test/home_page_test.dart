@@ -62,6 +62,8 @@ void main() {
     await tester.tap(find.byKey(const Key('channel_switcher')));
     await tester.pumpAndSettle();
     expect(find.text('切换登录渠道'), findsOneWidget);
+    await tester.ensureVisible(find.text(channelName).last);
+    await tester.pumpAndSettle();
     await tester.tap(find.text(channelName).last);
     await tester.pumpAndSettle();
   }

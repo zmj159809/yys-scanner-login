@@ -25,6 +25,59 @@ class QrParseResult {
   bool get usable => uuid != null && uuid!.isNotEmpty;
 }
 
+/// `qrcode/scan` 响应中的二维码来源信息。
+///
+/// 这些字段由网易服务端返回，而不是二维码原文，适合在确认登录前展示给用户核对。
+/// 其中 [qrcodeChannelName] 实测为「桌面模拟器」，[deviceName] / [sourceIp] 仅在
+/// 服务端返回时才展示。
+class QrScanInfo {
+  const QrScanInfo({
+    this.gameName,
+    this.gameAlias,
+    this.gameId,
+    this.qrcodeChannelName,
+    this.deviceName,
+    this.sourceIp,
+  });
+
+  final String? gameName;
+  final String? gameAlias;
+  final String? gameId;
+
+  /// PC 端生成二维码的客户端类型，实测值为「桌面模拟器」。
+  final String? qrcodeChannelName;
+
+  /// 若服务端返回了具体设备名/型号则记录。
+  final String? deviceName;
+
+  /// 若服务端返回了二维码生成端 IP 则记录。
+  final String? sourceIp;
+
+  static QrScanInfo fromJson(Map<String, dynamic> json) {
+    final info = _asMap(json['qrcode_info']);
+    final game = _asMap(info['game']);
+    String? pick(List<String> keys) {
+      for (final key in keys) {
+        final text = (info[key] ?? game[key])?.toString().trim();
+        if (text != null && text.isNotEmpty) return text;
+      }
+      return null;
+    }
+
+    return QrScanInfo(
+      gameName: pick(const ['name', 'game_name']),
+      gameAlias: pick(const ['game_alias', 'game_alias_name']),
+      gameId: pick(const ['id', 'game_id']),
+      qrcodeChannelName: pick(const ['qrcode_channel_name', 'channel_name']),
+      deviceName: pick(const ['device_name', 'device_model', 'client_name']),
+      sourceIp: pick(const ['ip', 'client_ip', 'qrcode_ip']),
+    );
+  }
+
+  static Map<String, dynamic> _asMap(Object? value) =>
+      value is Map ? value.cast<String, dynamic>() : const <String, dynamic>{};
+}
+
 /// 扫码 → 确认登录。对齐上游 `channelmgr.simulate_scan` / `simulate_confirm`。
 class NeteaseQr {
   NeteaseQr(this.dio);
@@ -32,7 +85,8 @@ class NeteaseQr {
   final Dio dio;
 
   static const scanUrl = 'https://service.mkey.163.com/mpay/api/qrcode/scan';
-  static const confirmUrl = 'https://service.mkey.163.com/mpay/api/qrcode/confirm_login';
+  static const confirmUrl =
+      'https://service.mkey.163.com/mpay/api/qrcode/confirm_login';
 
   /// 实测确认（2026-12-09）：二维码内容为明文 URL
   /// `https://service.mkey.163.com/mpay/api/qrcode/scan?uuid=<10位数字>`。
@@ -53,10 +107,20 @@ class NeteaseQr {
         path: '/mpay/api/qrcode/scan',
       );
     }
-    // 容错：格式变化时仍尝试提取，但标记为非标准，交由上层提示用户。
     final uri = Uri.tryParse(text);
-    final uuid = uri?.queryParameters['uuid'] ??
-        RegExp(r'uuid[=:]\s*([A-Za-z0-9_-]+)').firstMatch(text)?.group(1);
+    final host = uri?.host ?? '';
+    // 容错只允许网易官方域名。任何第三方域名或任意文本里出现 `uuid=...`
+    // 都不能被当成登录码，否则攻击者可以诱导用户进入确认登录流程。
+    String? uuid;
+    if (_isOfficialHost(host)) {
+      uuid = uri?.queryParameters['uuid'];
+      if (uuid == null || uuid.isEmpty) {
+        final query = uri?.query ?? '';
+        uuid = RegExp(r'uuid[=:]\s*([A-Za-z0-9_-]+)')
+            .firstMatch(query)
+            ?.group(1);
+      }
+    }
     return QrParseResult(
       raw: text,
       strictMatch: false,
@@ -65,6 +129,9 @@ class NeteaseQr {
       path: uri?.path,
     );
   }
+
+  static bool _isOfficialHost(String host) =>
+      host == 'mkey.163.com' || host.endsWith('.mkey.163.com');
 
   /// GET qrcode/scan，含上游的 1424 长 ID 重试。
   ///
@@ -122,10 +189,12 @@ class NeteaseQr {
       'uuid': uuid,
       'game_id': gameId,
     };
-    final body = merged.entries.map((e) {
-      final v = e.value?.toString() ?? '';
-      return '${e.key}=${urlEncodeValues ? Uri.encodeQueryComponent(v) : v}';
-    }).join('&');
+    final body = merged.entries
+        .map((e) {
+          final v = e.value?.toString() ?? '';
+          return '${e.key}=${urlEncodeValues ? Uri.encodeQueryComponent(v) : v}';
+        })
+        .join('&');
 
     final res = await dio.post<String>(
       confirmUrl,
@@ -137,7 +206,9 @@ class NeteaseQr {
       return jsonDecode(text) as Map<String, dynamic>;
     } catch (_) {
       // 上游注释：返回 200 但内容为空字典也算成功。
-      if (res.statusCode == 200 && text.trim().isEmpty) return <String, dynamic>{};
+      if (res.statusCode == 200 && text.trim().isEmpty) {
+        return <String, dynamic>{};
+      }
       throw ProtocolException('confirm_login', '响应非 JSON', raw: text);
     }
   }

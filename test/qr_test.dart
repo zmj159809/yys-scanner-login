@@ -28,23 +28,52 @@ void main() {
       expect(r.uuid, '1234567890');
     });
 
-    test('异常 host 必须标记为非标准，但仍尝试提取', () {
+    test('第三方域名即使带 uuid 也不能被当成登录码', () {
       final r = NeteaseQr.parse(
         'https://evil.example.com/mpay/api/qrcode/scan?uuid=1234567890',
       );
       expect(r.strictMatch, isFalse);
-      expect(r.uuid, '1234567890');
+      expect(r.uuid, isNull);
+      expect(r.usable, isFalse);
     });
 
-    test('非 URL 形态回退到 uuid= 提取', () {
+    test('纯文本 uuid= 不能单独作为登录码', () {
       final r = NeteaseQr.parse('uuid=9876543210');
       expect(r.strictMatch, isFalse);
-      expect(r.uuid, '9876543210');
+      expect(r.uuid, isNull);
+      expect(r.usable, isFalse);
+    });
+
+    test('网易官方域名但格式变化时仍可提取，但必须标记为非标准', () {
+      final r = NeteaseQr.parse(
+        'https://service.mkey.163.com/mpay/api/qrcode/scan'
+        '?uuid=1234567890&from=pc',
+      );
+      expect(r.strictMatch, isFalse);
+      expect(r.uuid, '1234567890');
+      expect(r.usable, isTrue);
     });
 
     test('完全无关内容不应可用', () {
       final r = NeteaseQr.parse('https://example.com/hello');
       expect(r.usable, isFalse);
+    });
+
+    test('QrScanInfo 从 scan 响应提取游戏与生成端信息', () {
+      final info = QrScanInfo.fromJson({
+        'qrcode_info': {
+          'game': {
+            'game_alias': 'g37',
+            'name': '阴阳师',
+            'qrcode_channel_name': '桌面模拟器',
+            'id': 'aecflsysdmaaaag3-g-g37',
+          },
+        },
+      });
+      expect(info.gameName, '阴阳师');
+      expect(info.gameAlias, 'g37');
+      expect(info.qrcodeChannelName, '桌面模拟器');
+      expect(info.gameId, 'aecflsysdmaaaag3-g-g37');
     });
   });
 }

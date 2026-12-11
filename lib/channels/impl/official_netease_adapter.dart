@@ -57,7 +57,7 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
   ///
   /// 若本地复用的 `mpayDeviceId` 在预授权阶段被服务端拒绝，自动重新注册一次设备并重试。
   Future<({String deviceId, String accessToken, Uri authUri})>
-      prepareDashenAuth() async {
+  prepareDashenAuth() async {
     final cached = await vault.loadMpayDeviceId();
     var deviceId = cached ?? await ensureDeviceId();
     String accessToken;
@@ -88,10 +88,9 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
   /// 返回 false 表示未安装网易大神（或无应用可处理该 Scheme）。
   Future<bool> launchDashen(Uri authUri) async {
     try {
-      final ok = await _channel.invokeMethod<bool>(
-        'launchUri',
-        {'uri': authUri.toString()},
-      );
+      final ok = await _channel.invokeMethod<bool>('launchUri', {
+        'uri': authUri.toString(),
+      });
       return ok ?? false;
     } on PlatformException {
       return false;
@@ -106,10 +105,7 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
   /// - `payToken`: 官服 `ext_access_token`
   /// - `pf`: 与该 token 强绑定的 `deviceId`
   Future<({MyappSession session, String? nickname, OfficialUserSession user})>
-      completeLogin({
-    required String deviceId,
-    required String accessToken,
-  }) async {
+  completeLogin({required String deviceId, required String accessToken}) async {
     final user = await mpay.exchangeUrsToken(
       device: device,
       deviceId: deviceId,
@@ -150,11 +146,15 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
     };
   }
 
-  /// 官服专属 `qrcode/scan` + `confirm_login` 完整执行。
-  Future<Map<String, dynamic>> scanAndConfirm({
+  /// 仅执行 `qrcode/scan`，用于在确认弹窗中先展示游戏与生成端信息。
+  Future<Map<String, dynamic>> scanQr(String uuid) =>
+      mpay.scan(device: device, uuid: uuid);
+
+  /// 在已核对过 `qrcode/scan` 结果后执行 `confirm_login`。
+  Future<Map<String, dynamic>> confirmScanned({
     required String uuid,
     required MyappSession session,
-    required void Function(String stage) onStage,
+    void Function(String stage)? onStage,
   }) async {
     final deviceId = session.pf.isNotEmpty
         ? session.pf
@@ -169,15 +169,7 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
       throw ProtocolException('confirm_login', '官服凭据缺少 EXT_ACCESS_TOKEN，请重新登录');
     }
 
-    onStage('扫码 (qrcode/scan)...');
-    final scanned = await mpay.scan(device: device, uuid: uuid);
-    final game = (scanned['qrcode_info'] as Map?)?['game'] as Map?;
-    final alias = game?['game_alias']?.toString();
-    if (alias != null && alias != NeteaseMpayOfficial.jfGameId) {
-      throw ProtocolException('qrcode/scan', '二维码属于其它游戏: $alias');
-    }
-
-    onStage('确认登录 (confirm_login)...');
+    onStage?.call('确认登录 (confirm_login)...');
     return mpay.confirmLogin(
       device: device,
       uuid: uuid,
@@ -185,5 +177,25 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
       token: session.atk,
       extAccessToken: extToken,
     );
+  }
+
+  /// 官服专属 `qrcode/scan` + `confirm_login` 完整执行。
+  Future<Map<String, dynamic>> scanAndConfirm({
+    required String uuid,
+    required MyappSession session,
+    required void Function(String stage) onStage,
+  }) async {
+    onStage('扫码 (qrcode/scan)...');
+    final scanned = await scanQr(uuid);
+    final game = (scanned['qrcode_info'] as Map?)?['game'] as Map?;
+    final alias = game?['game_alias']?.toString();
+    if (alias == null) {
+      throw ProtocolException('qrcode/scan', '服务端未返回游戏信息，无法确认二维码来源');
+    }
+    if (alias != NeteaseMpayOfficial.jfGameId) {
+      throw ProtocolException('qrcode/scan', '二维码属于其它游戏: $alias');
+    }
+
+    return confirmScanned(uuid: uuid, session: session, onStage: onStage);
   }
 }

@@ -1,23 +1,40 @@
+import 'dart:math';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../channels/channel_adapter.dart';
 import '../channels/impl/bilibili_adapter.dart';
+import '../channels/impl/honor_adapter.dart';
+import '../channels/impl/huawei_adapter.dart';
+import '../channels/impl/m4399_adapter.dart';
 import '../channels/impl/myapp_qq_adapter.dart';
 import '../channels/impl/official_netease_adapter.dart';
+import '../channels/impl/vivo_adapter.dart';
+import '../channels/impl/wechat_adapter.dart';
 import '../channels/webview/qq_oauth_page.dart';
+import '../core/config/channel_config.dart';
 import '../core/device/device_profile.dart';
 import '../core/protocol/bilibili_login.dart';
+import '../core/protocol/honor_login.dart';
+import '../core/protocol/huawei_login.dart';
+import '../core/protocol/m4399_login.dart';
 import '../core/protocol/netease_mpay_official.dart';
 import '../core/protocol/netease_qr.dart';
 import '../core/protocol/netease_sauth.dart';
+import '../core/protocol/vivo_login.dart';
+import '../core/protocol/wechat_login.dart';
 import '../core/protocol/ysdk_qq.dart';
 import '../core/storage/account_vault.dart';
 import '../providers.dart';
 import 'bilibili_login_page.dart';
 import 'confirm_login_sheet.dart';
+import 'honor_oauth_page.dart';
+import 'm4399_login_page.dart';
 import 'official_login_page.dart';
+import 'qr_login_page.dart';
 import 'scanner_page.dart';
+import 'vivo_login_page.dart';
 
 class _ChannelSpec {
   const _ChannelSpec({
@@ -49,8 +66,15 @@ class HomePage extends ConsumerStatefulWidget {
 class _HomePageState extends ConsumerState<HomePage> {
   static const _channelOrder = [
     OfficialNeteaseAdapter.id,
-    MyappQqAdapter.id,
     BilibiliAdapter.id,
+    HuaweiAdapter.id,
+    HonorAdapter.id,
+    VivoAdapter.id,
+    // 小米渠道已于 2026-12 停服：入口、配置与适配器接线一并下线，
+    // 协议实现（xiaomi_login.dart）仍保留在仓库中以备渠道复活。
+    M4399Adapter.id,
+    MyappQqAdapter.id,
+    WechatAdapter.id,
   ];
 
   static const _channels = <String, _ChannelSpec>{
@@ -63,6 +87,51 @@ class _HomePageState extends ConsumerState<HomePage> {
       icon: Icons.verified_user_rounded,
       accentColor: Color(0xFFC62828),
     ),
+    BilibiliAdapter.id: _ChannelSpec(
+      id: BilibiliAdapter.id,
+      name: '哔哩哔哩',
+      subtitle: '使用哔哩哔哩 App 扫码授权登录',
+      loginButtonLabel: '使用哔哩哔哩扫码登录',
+      loginHint: '使用哔哩哔哩 App 扫码授权。',
+      icon: Icons.live_tv_rounded,
+      accentColor: Color(0xFFD81B60),
+    ),
+    HuaweiAdapter.id: _ChannelSpec(
+      id: HuaweiAdapter.id,
+      name: '华为账号',
+      subtitle: '华为账号扫码登录并签发游戏会话',
+      loginButtonLabel: '使用华为账号扫码登录',
+      loginHint: '扫码只用于获取华为账号 ST，游戏登录由服务端签发，不会接触密码。',
+      icon: Icons.phone_android_rounded,
+      accentColor: Color(0xFFCF0A2C),
+    ),
+    HonorAdapter.id: _ChannelSpec(
+      id: HonorAdapter.id,
+      name: '荣耀账号',
+      subtitle: '荣耀账号扫码 + 游戏中心授权',
+      loginButtonLabel: '使用荣耀账号扫码登录',
+      loginHint: '荣耀账号扫码后会自动为阴阳师包名静默授权。',
+      icon: Icons.auto_awesome_rounded,
+      accentColor: Color(0xFF1D6FF2),
+    ),
+    VivoAdapter.id: _ChannelSpec(
+      id: VivoAdapter.id,
+      name: 'vivo账号',
+      subtitle: 'vivo 网页登录后选择小号',
+      loginButtonLabel: '使用 vivo 账号登录',
+      loginHint: '登录在 vivo 官方网页完成，本应用只读取登录后的会话 Cookie。',
+      icon: Icons.blur_circular_rounded,
+      accentColor: Color(0xFF415FFF),
+    ),
+    M4399Adapter.id: _ChannelSpec(
+      id: M4399Adapter.id,
+      name: '4399账号',
+      subtitle: '4399 OAuth 网页登录',
+      loginButtonLabel: '使用 4399 账号登录',
+      loginHint: '4399 登录完成后会自动读取回调页 JSON，不需要手动复制凭据。',
+      icon: Icons.sports_esports_rounded,
+      accentColor: Color(0xFF00A0E9),
+    ),
     MyappQqAdapter.id: _ChannelSpec(
       id: MyappQqAdapter.id,
       name: '应用宝 QQ',
@@ -72,14 +141,14 @@ class _HomePageState extends ConsumerState<HomePage> {
       icon: Icons.chat_bubble_rounded,
       accentColor: Color(0xFF1565C0),
     ),
-    BilibiliAdapter.id: _ChannelSpec(
-      id: BilibiliAdapter.id,
-      name: '哔哩哔哩',
-      subtitle: '使用哔哩哔哩 App 扫码授权登录',
-      loginButtonLabel: '使用哔哩哔哩扫码登录',
-      loginHint: '使用哔哩哔哩 App 扫码授权。',
-      icon: Icons.live_tv_rounded,
-      accentColor: Color(0xFFD81B60),
+    WechatAdapter.id: _ChannelSpec(
+      id: WechatAdapter.id,
+      name: '应用宝微信',
+      subtitle: '使用微信扫码授权登录',
+      loginButtonLabel: '使用微信扫码登录',
+      loginHint: '二维码由应用宝 YSDK 生成，扫完在本应用内自动换票。',
+      icon: Icons.wechat_rounded,
+      accentColor: Color(0xFF07C160),
     ),
   };
 
@@ -169,17 +238,19 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
   }
 
-  ChannelAdapter? _adapterFor(String adapterId) {
+  Future<ChannelAdapter?> _adapterFor(String adapterId) async {
     final config = ref.read(configProvider).value;
     final device = ref.read(deviceProvider).value;
     if (config == null || device == null) return null;
     final dio = ref.read(dioProvider);
+    final sauth = NeteaseSauth(dio);
+    final vault = ref.read(vaultProvider);
     switch (adapterId) {
       case OfficialNeteaseAdapter.id:
         return OfficialNeteaseAdapter(
           device: device,
           mpay: NeteaseMpayOfficial(dio),
-          vault: ref.read(vaultProvider),
+          vault: vault,
         );
       case MyappQqAdapter.id:
         final entry = config.channel('myapp');
@@ -187,20 +258,79 @@ class _HomePageState extends ConsumerState<HomePage> {
         return MyappQqAdapter(
           entry: entry,
           device: device,
-          sauth: NeteaseSauth(dio),
+          sauth: sauth,
           ysdk: YsdkQq(dio),
         );
+      case WechatAdapter.id:
+        final entry = config.channel('myapp');
+        if (entry == null) return null;
+        return WechatAdapter(entry: entry, device: device, sauth: sauth);
       case BilibiliAdapter.id:
         final entry = config.channel(BilibiliAdapter.id);
         if (entry == null) return null;
-        return BilibiliAdapter(
+        return BilibiliAdapter(entry: entry, device: device, sauth: sauth);
+      case HonorAdapter.id:
+        final entry = config.channel(HonorAdapter.id);
+        if (entry == null) return null;
+        return HonorAdapter(
           entry: entry,
           device: device,
-          sauth: NeteaseSauth(dio),
+          sauth: sauth,
+          login: await createHonorLogin(sauth: sauth, vault: vault),
+        );
+      case HuaweiAdapter.id:
+        final entry = config.channel(HuaweiAdapter.id);
+        if (entry == null) return null;
+        return HuaweiAdapter(
+          entry: entry,
+          device: device,
+          sauth: sauth,
+          login: await createHuaweiLogin(
+            sauth: sauth,
+            device: device,
+            vault: vault,
+          ),
+        );
+      case VivoAdapter.id:
+        final entry = config.channel(VivoAdapter.id);
+        if (entry == null) return null;
+        return VivoAdapter(entry: entry, device: device, sauth: sauth);
+      case M4399Adapter.id:
+        final entry = config.channel(M4399Adapter.id);
+        if (entry == null) return null;
+        final udid = await vault.loadOrCreateChannelValue(
+          channel: M4399Adapter.id,
+          field: 'udid',
+          create: () => _randomHex(62),
+        );
+        return M4399Adapter(
+          entry: entry,
+          device: device,
+          sauth: sauth,
+          login: M4399Login(dio),
+          udid: udid,
         );
       default:
         return null;
     }
+  }
+
+  static String _configKeyFor(String adapterId) =>
+      adapterId == MyappQqAdapter.id || adapterId == WechatAdapter.id
+      ? 'myapp'
+      : adapterId;
+
+  bool _adapterConfigured(ChannelConfig config, String adapterId) =>
+      adapterId == OfficialNeteaseAdapter.id ||
+      config.channel(_configKeyFor(adapterId)) != null;
+
+  static String _randomHex(int length) {
+    final rng = Random.secure();
+    const chars = '0123456789abcdef';
+    return List.generate(
+      length,
+      (_) => chars[rng.nextInt(chars.length)],
+    ).join();
   }
 
   void _promoteLocalAccount(String adapterId, SavedSession saved) {
@@ -217,15 +347,26 @@ class _HomePageState extends ConsumerState<HomePage> {
         return _loginBilibili();
       case MyappQqAdapter.id:
         return _loginQq();
+      case WechatAdapter.id:
+        return _loginWechat();
+      case HonorAdapter.id:
+        return _loginHonor();
+      case HuaweiAdapter.id:
+        return _loginHuawei();
+      case VivoAdapter.id:
+        return _loginVivo();
+      case M4399Adapter.id:
+        return _login4399();
       default:
         return Future.value();
     }
   }
 
   Future<void> _loginOfficial() async {
-    final adapter =
-        _adapterFor(OfficialNeteaseAdapter.id) as OfficialNeteaseAdapter?;
-    if (adapter == null) return;
+    final adapter = (await _adapterFor(
+      OfficialNeteaseAdapter.id,
+    )) as OfficialNeteaseAdapter?;
+    if (!mounted || adapter == null) return;
     setState(() {
       _busy = true;
       _message = null;
@@ -260,8 +401,8 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> _loginQq() async {
-    final adapter = _adapterFor(MyappQqAdapter.id) as MyappQqAdapter?;
-    if (adapter == null) return;
+    final adapter = (await _adapterFor(MyappQqAdapter.id)) as MyappQqAdapter?;
+    if (!mounted || adapter == null) return;
     setState(() {
       _busy = true;
       _message = null;
@@ -272,6 +413,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         context,
         adapter.loginUrl!,
         qrHint: true,
+        userAgent: ref.read(deviceProvider).value?.mobileWebUserAgent,
       );
       if (!mounted) return;
       if (cb == null) {
@@ -315,8 +457,8 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> _loginBilibili() async {
-    final adapter = _adapterFor(BilibiliAdapter.id) as BilibiliAdapter?;
-    if (adapter == null) return;
+    final adapter = (await _adapterFor(BilibiliAdapter.id)) as BilibiliAdapter?;
+    if (!mounted || adapter == null) return;
     setState(() {
       _busy = true;
       _message = null;
@@ -349,6 +491,137 @@ class _HomePageState extends ConsumerState<HomePage> {
           _messageIsError = true;
         });
       }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _loginWechat() async {
+    final adapter = (await _adapterFor(WechatAdapter.id)) as WechatAdapter?;
+    if (!mounted || adapter == null) return;
+    await _runChannelLogin(
+      adapter,
+      () => QrLoginPage.open(
+        context,
+        flow: WechatQrFlow(
+          login: WechatLogin(ref.read(dioProvider)),
+          wxAppId: adapter.wxAppId,
+          offerId: adapter.offerId,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _loginHonor() async {
+    final adapter = (await _adapterFor(HonorAdapter.id)) as HonorAdapter?;
+    if (!mounted || adapter == null) return;
+    await _runChannelLogin(
+      adapter,
+      () => QrLoginPage.open(
+        context,
+        flow: HonorQrFlow(
+          login: adapter.login,
+          entry: adapter.entry,
+          authorize: (url, state) =>
+              HonorOAuthPage.open(context, url: url, expectedState: state),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _loginHuawei() async {
+    final adapter = (await _adapterFor(HuaweiAdapter.id)) as HuaweiAdapter?;
+    if (!mounted || adapter == null) return;
+    await _runChannelLogin(
+      adapter,
+      () => QrLoginPage.open(
+        context,
+        flow: HuaweiQrFlow(
+          login: adapter.login,
+          entry: adapter.entry,
+          selectAccount: _selectHuaweiAccount,
+        ),
+      ),
+    );
+  }
+
+  Future<String?> _selectHuaweiAccount(List<HuaweiGameAccount> accounts) async {
+    if (!mounted) return null;
+    return showDialog<String>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('选择华为游戏号'),
+        children: [
+          for (final account in accounts)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(dialogContext).pop(account.gaOutId),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text(
+                  '${account.name.isEmpty ? account.gaOutId : account.name}'
+                  '${account.isDefault ? '（默认）' : ''}',
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _loginVivo() async {
+    final adapter = (await _adapterFor(VivoAdapter.id)) as VivoAdapter?;
+    if (!mounted || adapter == null) return;
+    await _runChannelLogin(
+      adapter,
+      () => VivoLoginPage.open(
+        context,
+        adapter: adapter,
+        login: VivoLogin(ref.read(dioProvider)),
+      ),
+    );
+  }
+
+  Future<void> _login4399() async {
+    final adapter = (await _adapterFor(M4399Adapter.id)) as M4399Adapter?;
+    if (!mounted || adapter == null) return;
+    await _runChannelLogin(
+      adapter,
+      () =>
+          M4399LoginPage.open(context, adapter: adapter, login: adapter.login),
+    );
+  }
+
+  Future<void> _runChannelLogin(
+    ChannelAdapter adapter,
+    Future<({MyappSession session, String? nickname})?> Function() open,
+  ) async {
+    setState(() {
+      _busy = true;
+      _message = null;
+      _messageIsError = false;
+    });
+    try {
+      final result = await open();
+      if (result == null || !mounted) return;
+      final saved = await ref
+          .read(vaultProvider)
+          .saveSession(
+            adapterId: adapter.adapterId,
+            session: result.session,
+            nickname: result.nickname,
+          );
+      if (!mounted) return;
+      setState(() {
+        _promoteLocalAccount(adapter.adapterId, saved);
+        _message = '${adapter.displayName}登录成功，凭据已存入 Keystore。';
+        _messageIsError = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _message = '${adapter.displayName}登录失败: $e';
+        _messageIsError = true;
+      });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -514,7 +787,8 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> _scan() async {
-    final adapter = _adapterFor(_activeAdapterId);
+    final adapter = await _adapterFor(_activeAdapterId);
+    if (!mounted) return;
     final account = _activeAccount;
     final config = ref.read(configProvider).value;
     if (adapter == null || account == null || config == null) return;
@@ -525,11 +799,11 @@ class _HomePageState extends ConsumerState<HomePage> {
       });
       return;
     }
-    final uuid = await ScannerPage.open(context);
-    if (uuid == null || !mounted) return;
+    final qrCode = await ScannerPage.open(context);
+    if (qrCode == null || !mounted) return;
     await ConfirmLoginSheet.show(
       context,
-      uuid: uuid,
+      qrCode: qrCode,
       adapter: adapter,
       session: account.session,
       config: config,
@@ -565,7 +839,10 @@ class _HomePageState extends ConsumerState<HomePage> {
   Widget build(BuildContext context) {
     final config = ref.watch(configProvider);
     final device = ref.watch(deviceProvider);
-    final ready = !_busy && _adapterFor(_activeAdapterId) != null;
+    final ready =
+        !_busy &&
+        config.hasValue &&
+        _adapterConfigured(config.requireValue, _activeAdapterId);
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final spec = _activeSpec;
@@ -855,43 +1132,45 @@ class _ChannelPickerSheet extends StatelessWidget {
 
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '切换登录渠道',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '切换登录渠道',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '各渠道账号独立保存，可随时切换使用',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: cs.onSurfaceVariant,
+                    const SizedBox(height: 4),
+                    Text(
+                      '各渠道账号独立保存，可随时切换使用',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            for (var i = 0; i < specs.length; i++) ...[
-              if (i > 0) const SizedBox(height: 8),
-              _ChannelOptionTile(
-                spec: specs[i],
-                selected: specs[i].id == activeAdapterId,
-                count: countsByChannel[specs[i].id] ?? 0,
-                onTap: () => Navigator.of(context).pop(specs[i].id),
-              ),
+              for (var i = 0; i < specs.length; i++) ...[
+                if (i > 0) const SizedBox(height: 8),
+                _ChannelOptionTile(
+                  spec: specs[i],
+                  selected: specs[i].id == activeAdapterId,
+                  count: countsByChannel[specs[i].id] ?? 0,
+                  onTap: () => Navigator.of(context).pop(specs[i].id),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
