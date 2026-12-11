@@ -582,7 +582,7 @@ GET https://service.mkey.163.com/mpay/games/aecflsysdmaaaag3-g-g37/devices/{devi
 | 华为 | `id1.cloud.huawei.com` 账号二维码 → `loginByQrCode` → `silent_token` → `gbClientApi` 游戏签名 | 🟡 纯 Dart 扫码，待真实账号验收 |
 | vivo | WebView 登录拿 `joint.vivo.com.cn` Cookie → `h5/union/get` → `h5/union/use` | 🟡 WebView + Dart 换票，待真实账号验收 |
 | 4399 | `oauth.html` 登录页 → callback JSON → `refresh_token` 恢复 | 🟡 WebView + Dart 换票，待真实账号验收 |
-| OPPO | `HeytapNativeApi` mock → `vip.onFinish`/`CallMethodExecutor` → OpenAccount `authorize` → GameSDK `sign2` + Protobuf | 🟡 Android 原生桥已实现，待真实账号验收 |
+| OPPO | `HeytapNativeApi` mock → `vip.onFinish`/`CallMethodExecutor` → OpenAccount `authorize` → GameSDK `sign2` + Protobuf | 🟢 已完成真实账号端到端验收（v0.2.0） |
 
 ### 10.1 凭据数据形状
 
@@ -617,4 +617,7 @@ OPPO 网页登录依赖 `HeytapNativeApi` 注入、`vip.openAndObserveWebview`
   非中国大陆场景，首版只提供官方网页的手机验证码 / 账号密码登录。
 - `SAUTH_STR.sessionid` 是 base64 风格 ticket，可能含 `+` / `/` / `=`，
   必须单独做 URL 编码；`SAUTH_JSON` 保持原样。
+- `sdkConfig.envInfo` 必须为单层 JSON 字符串，且包含非空 `deviceId`（可取 `guid`）与
+  `envParam`（由 `OppoNativeConsts.buildEnvParam()` 生成），否则注册/风控接口
+  `/api/idauth` 会返回 `5020000`（`系统异常,请稍后重试`）。
 - 所有 token 只写入 Keystore，不进入日志；Activity 结束前清理 WebView Cookie。

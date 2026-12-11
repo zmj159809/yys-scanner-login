@@ -60,19 +60,21 @@
 **验证状态（2026-12-11）**
 
 - `flutter analyze --no-pub`：**No issues found**
-- `flutter test --no-pub`：**64/64 通过**（覆盖签名黄金向量、官服 MPay 全链路、B 站轮询、多账号存储、首页交互与扫码页）
-- `flutter build apk --debug`：**成功**，已安装至 Android 15 模拟器（`127.0.0.1:7555`）启动无异常
-- **官服真机登录**：全链路已实测登入 PC 桌面版；**渠道服真机 `confirm_login`**：⏳ 仍待真实渠道凭据在二次确认后实测
+- `flutter test --no-pub`：**104/104 通过**（覆盖签名黄金向量、官服 MPay 全链路、B 站轮询、OPPO 协议与原生桥接、多账号存储、首页交互与扫码页）
+- `flutter build apk --release --split-per-abi`（`v0.2.0+2`）：**成功**，已产出 `arm64-v8a` / `armeabi-v7a` / `x86_64` Release APK 与 `SHA256SUMS.txt`
+- **官服真机登录**：全链路已实测登入 PC 桌面版；**OPPO 真实账号登录**：✅ 已实测通过；**其余渠道服真机 `confirm_login`**：⏳ 仍待真实渠道凭据在二次确认后实测
 
 **OPPO 网页登录现状（2026-12-11 实测）**
 
 | 环节 | 状态 | 依据 |
 | :-- | :-- | :-- |
 | 官方登录页加载 | ✅ | `OppoLoginActivity` 注入 mock 后页面完整渲染，`/login/code-phone-entry` 正常 |
-| 手机验证码登录 | ✅ 到「验证码已发送」 | 模拟器实测：填号 → 同意协议 → OPPO 真的下发了短信 |
+| 手机验证码登录 | ✅ | 真实账号实测通过（短信下发、验证码校验、补充注册信息全链路） |
 | 密码登录 | ✅ 请求正常发出 | `/api/idauth`、`/api/register/.../check-register` 由页面自己加密请求，mock 不参与 |
-| 登录成功回传 | ✅ 链路已确认 | 页面最终调用 `accountExternalSdk.setToken({loginResp})`，原生据此回传 Flutter |
-| 二次安全验证（滑块/短信校验） | ⏳ 待真机确认 | 只有真实账号触发风控时才会出现，模拟器无法复现 |
+| 登录成功回传 | ✅ | 页面最终调用 `accountExternalSdk.setToken({loginResp})`，原生据此回传 Flutter 并完成 OpenAccount/GameSDK 换票 |
+| 二次安全验证（滑块/短信校验） | ✅ | 滑块等安全验证已实测通过 |
+
+> 踩坑记录（已修复）：`OppoNativeConsts.buildSdkConfig` 原先对已返回 JSON 字符串的 `buildEnvInfo(...)` 多套了一层 `jsonEncode`，且 `deviceId` 与 `envParam` 传空，会导致 `/api/idauth`（`RegistCompleteInfoPage`）返回 `5020000`（`系统异常,请稍后重试`）。现已改为单层 JSON 编码，并默认以 `guid` 填充 `deviceId`、通过 `buildEnvParam()` 生成完整设备环境参数。
 
 二次安全验证的两条通道均已实现：
 `account.CallMethodExecutor`（原生请求 `authentication/auth` 拿 `verificationUrl`）与
@@ -339,12 +341,12 @@ flowchart LR
 
 ### 2026-12-11 渠道补全进展
 
-- 已实现（待真实账号端到端验收）：应用宝微信、荣耀、华为、vivo、OPPO、4399 的协议层与登录 UI。
+- 已实现并完成真实账号验收：OPPO（`v0.2.0` 已端到端实测通过）。
+- 已实现（待真实账号端到端验收）：应用宝微信、荣耀、华为、vivo、4399 的协议层与登录 UI。
 - 小米渠道已于 2026-12 停服，入口与配置已下线（协议代码保留，不再接线）。
 - 已同步上游 `b3173de` 中已有的账号二维码 / ServiceToken / Cookie 会话新版流程。
-- ✅ OPPO 已接入：新增 Android 原生 `OppoLoginActivity`，负责 `HeytapNativeApi`
+- ✅ OPPO 已接入并实测通过：新增 Android 原生 `OppoLoginActivity`，负责 `HeytapNativeApi`
   mock、`CallMethodExecutor` 二次验证子 WebView 与 `loginResp` 回传；
   Dart 侧负责 OpenAccount `authorize` / `token/refresh` 与 GameSDK `sign2`。
-  国区 OPPO 页面不提供一键授权，首版使用官方网页的手机验证码 / 账号密码登录，
-  仍需真实 OPPO 账号完成端到端验收。
+  国区 OPPO 页面不提供一键授权，首版使用官方网页的手机验证码 / 账号密码登录。
 - 新增 `MyappSession.extra` 作为渠道私有凭据容器，统一写入 Keystore/Keychain。
