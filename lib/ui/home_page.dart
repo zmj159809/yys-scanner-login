@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/protocol/wechat_refresh.dart';
 import '../channels/channel_adapter.dart';
 import '../channels/impl/bilibili_adapter.dart';
 import '../channels/impl/honor_adapter.dart';
@@ -842,11 +843,48 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   Future<void> _scan() async {
     final adapter = await _adapterFor(_activeAdapterId);
+    if (_busy) return;
     if (!mounted) return;
     final account = _activeAccount;
     final config = ref.read(configProvider).value;
     if (adapter == null || account == null || config == null) return;
-    if (!account.session.isValid) {
+    var session = account.session;
+    if (adapter is WechatAdapter) {
+      setState(() {
+        _busy = true;
+        _message = null;
+      });
+      try {
+        final vault = ref.read(vaultProvider);
+        session = await refreshWechatIfNeeded(
+          ref.read(dioProvider),
+          adapter.wxAppId,
+          session,
+        );
+        if (!identical(session, account.session)) {
+          final saved = await vault.saveSession(
+            adapterId: adapter.adapterId,
+            session: session,
+            nickname: account.nickname,
+          );
+          if (!mounted) return;
+          setState(() => _promoteLocalAccount(adapter.adapterId, saved));
+        }
+      } catch (error) {
+        if (!mounted) return;
+        setState(() {
+          _message = error == WechatRefreshFailure.reauthorize
+              ? '微信授权已失效，请重新授权。'
+              : '微信续期未完成，请稍后重试。';
+          _messageIsError = true;
+        });
+        return;
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      if (!mounted) return;
+    }
+    if (!session.isValid) {
       setState(() {
         _message = '凭据已过期，请重新登录。';
         _messageIsError = true;
@@ -859,7 +897,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       context,
       qrCode: qrCode,
       adapter: adapter,
-      session: account.session,
+      session: session,
       config: config,
       qr: NeteaseQr(ref.read(dioProvider)),
       nickname: _displayName(account),
@@ -1465,6 +1503,8 @@ class _ActiveAccountHeroCard extends StatelessWidget {
   ) {
     final name = _HomePageState._displayName(active);
     final compactId = _HomePageState._compactId(active.session.openid);
+    final renewable =
+        spec.id == WechatAdapter.id && canRefreshWechat(active.session);
     final statusBg = valid
         ? const Color(0xFF1B8A5A).withValues(alpha: 0.14)
         : cs.errorContainer.withValues(alpha: 0.9);
@@ -1540,7 +1580,11 @@ class _ActiveAccountHeroCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 4),
                   Text(
-                    valid ? '凭据有效' : '凭据已过期',
+                    valid
+                        ? '凭据有效'
+                        : renewable
+                        ? '扫码时续期'
+                        : '凭据已过期',
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: statusFg,
                       fontWeight: FontWeight.w700,
@@ -1553,7 +1597,7 @@ class _ActiveAccountHeroCard extends StatelessWidget {
         ),
         const SizedBox(height: 18),
         FilledButton.icon(
-          onPressed: ready && valid ? onScan : null,
+          onPressed: ready && (valid || renewable) ? onScan : null,
           icon: const Icon(Icons.qr_code_scanner_rounded),
           label: const Text('扫码登录 PC 端'),
         ),
