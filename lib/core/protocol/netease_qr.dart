@@ -53,6 +53,9 @@ class QrScanInfo {
   /// 若服务端返回了二维码生成端 IP 则记录。
   final String? sourceIp;
 
+  bool matchesGameAlias(String expected) =>
+      expected.isNotEmpty && gameAlias?.trim() == expected;
+
   static QrScanInfo fromJson(Map<String, dynamic> json) {
     final info = _asMap(json['qrcode_info']);
     final game = _asMap(info['game']);

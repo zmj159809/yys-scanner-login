@@ -72,6 +72,8 @@ flutter:
   # g37 渠道参数（自上游 cloudRes.json v6.3.4-stable 提取，GPLv3）
   assets:
     - assets/game_channels_g37.json
+    - assets/games_channels.json
+    - assets/icons/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

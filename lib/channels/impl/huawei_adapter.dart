@@ -114,15 +114,18 @@ Future<HuaweiLogin> createHuaweiLogin({
   required NeteaseSauth sauth,
   required DeviceProfile device,
   required AccountVault vault,
+  String gameId = AccountVault.defaultGameId,
 }) async {
   final uuid = _uuidFromHex(
     await vault.loadOrCreateChannelValue(
+      gameId: gameId,
       channel: HuaweiAdapter.id,
       field: 'device_uuid',
       create: () => _randomHex(32),
     ),
   );
   final deviceId = await vault.loadOrCreateChannelValue(
+    gameId: gameId,
     channel: HuaweiAdapter.id,
     field: 'device_id',
     create: () => _randomHex(64),

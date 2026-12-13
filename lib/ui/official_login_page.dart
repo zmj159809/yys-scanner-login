@@ -135,6 +135,7 @@ class _OfficialLoginPageState extends State<OfficialLoginPage>
       if (!mounted) return;
       setState(() {
         _busy = false;
+        _waitingResume = true;
         _status = '等待网易大神授权确认';
         _error = autoTriggered
             ? '尚未检测到授权完成（${e.message}）。请确认已在网易大神点击同意，或重新发起授权。'

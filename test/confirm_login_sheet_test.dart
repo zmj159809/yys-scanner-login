@@ -24,7 +24,11 @@ void main() {
     clientVersions: ClientVersions(gv: '157', gvn: '1.5.80', cv: 'a1.5.0'),
   );
 
-  Dio buildDio({required String gameAlias}) {
+  Dio buildDio({
+    required String? gameAlias,
+    String gameName = '阴阳师',
+    String longId = 'aecflsysdmaaaag3-g-g37',
+  }) {
     final dio = Dio(BaseOptions(validateStatus: (_) => true));
     dio.interceptors.add(
       InterceptorsWrapper(
@@ -39,10 +43,10 @@ void main() {
                     'action': 1,
                     'uuid': '1234567890',
                     'game': {
-                      'game_alias': gameAlias,
-                      'name': '阴阳师',
+                      'game_alias': ?gameAlias,
+                      'name': gameName,
                       'qrcode_channel_name': '桌面模拟器',
-                      'id': 'aecflsysdmaaaag3-g-g37',
+                      'id': longId,
                     },
                   },
                 }),
@@ -65,6 +69,7 @@ void main() {
     WidgetTester tester,
     Dio dio, {
     ChannelAdapter? adapter,
+    ChannelConfig targetConfig = config,
   }) async {
     final qrCode = NeteaseQr.parse(
       'https://service.mkey.163.com/mpay/api/qrcode/scan?uuid=1234567890',
@@ -80,7 +85,7 @@ void main() {
                   qrCode: qrCode,
                   adapter: adapter ?? _FakeAdapter(),
                   session: session,
-                  config: config,
+                  config: targetConfig,
                   qr: NeteaseQr(dio),
                   nickname: '测试账号',
                 ),
@@ -113,6 +118,59 @@ void main() {
 
     expect(find.text('无法核验二维码'), findsOneWidget);
     expect(find.textContaining('二维码属于其它游戏'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '确认登录'), findsNothing);
+  });
+
+  testWidgets('服务端未返回游戏身份时禁止确认登录', (tester) async {
+    await openSheet(tester, buildDio(gameAlias: null));
+
+    expect(find.text('无法核验二维码'), findsOneWidget);
+    expect(find.textContaining('服务端未返回游戏身份信息'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '确认登录'), findsNothing);
+  });
+
+  testWidgets('第五人格配置下允许同游戏确认登录', (tester) async {
+    const h55Config = ChannelConfig(
+      gameId: 'h55',
+      name: '第五人格',
+      logKey: 'SvShWXDcmogbZJoU3YWe3Su3Ci-mCRcw',
+      channels: {},
+      clientVersions: ClientVersions(
+        gv: '251881013',
+        gvn: '2025.0707.1013',
+        cv: 'a5.10.0',
+      ),
+    );
+
+    await openSheet(
+      tester,
+      buildDio(gameAlias: 'h55', gameName: '第五人格', longId: 'h55'),
+      targetConfig: h55Config,
+    );
+    expect(find.text('第五人格（h55）'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '确认登录'), findsOneWidget);
+  });
+
+  testWidgets('第五人格配置下误扫阴阳师二维码时禁止确认', (tester) async {
+    const h55Config = ChannelConfig(
+      gameId: 'h55',
+      name: '第五人格',
+      logKey: 'SvShWXDcmogbZJoU3YWe3Su3Ci-mCRcw',
+      channels: {},
+      clientVersions: ClientVersions(
+        gv: '251881013',
+        gvn: '2025.0707.1013',
+        cv: 'a5.10.0',
+      ),
+    );
+
+    await openSheet(
+      tester,
+      buildDio(gameAlias: 'g37', gameName: '阴阳师'),
+      targetConfig: h55Config,
+    );
+    expect(find.text('无法核验二维码'), findsOneWidget);
+    expect(find.textContaining('请返回首页从左侧边栏切换游戏后，重新选号扫码'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, '确认登录'), findsNothing);
   });
 

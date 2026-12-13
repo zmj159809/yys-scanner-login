@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 
+import '../config/channel_config.dart';
 import '../device/device_profile.dart';
 import '../util/json_value.dart';
 import 'http.dart';
@@ -51,9 +52,13 @@ class OfficialUserSession {
 /// 4. `POST /mpay/api/users/login/urs_token_login`：换取官服长期 `token`；
 /// 5. `GET /mpay/api/qrcode/scan` + `POST /mpay/api/qrcode/confirm_login`：扫码登录 PC 端。
 class NeteaseMpayOfficial {
-  NeteaseMpayOfficial(this.dio);
+  NeteaseMpayOfficial(
+    this.dio, {
+    this.gameConfig = OfficialGameConfig.g37,
+  });
 
   final Dio dio;
+  final OfficialGameConfig gameConfig;
 
   static const gameId = 'aecflsysdmaaaag3-g-g37';
   static const jfGameId = 'g37';
@@ -81,20 +86,39 @@ class NeteaseMpayOfficial {
   static const confirmUrl =
       'https://service.mkey.163.com/mpay/api/qrcode/confirm_login';
 
+  String get gameDevicesUrl =>
+      'https://service.mkey.163.com/mpay/games/${gameConfig.gameId}/devices';
+
+  String gameUserInfoUrl(String deviceId, String userId) =>
+      'https://service.mkey.163.com/mpay/games/${gameConfig.gameId}/devices/$deviceId/users/$userId';
+
   static String userInfoUrl(String deviceId, String userId) =>
       'https://service.mkey.163.com/mpay/games/$gameId/devices/$deviceId/users/$userId';
+
+  String buildUserAgent(DeviceProfile device) =>
+      '${gameConfig.packageName}/${gameConfig.gv} NeteaseMobileGame/${gameConfig.cv} (${device.deviceModel};${gameConfig.sv})';
 
   static String userAgent(DeviceProfile device) =>
       '$packageName/$gv NeteaseMobileGame/$cv (${device.deviceModel};$sv)';
 
   /// 构造拉起正版网易大神确认授权的 URL Scheme。
-  static Uri dashenAuthUri(String accessToken) => Uri(
+  Uri buildDashenAuthUri(String accessToken) => dashenAuthUri(
+        accessToken,
+        fromGameId: gameConfig.jfGameId,
+      );
+
+  /// 构造拉起正版网易大神确认授权的 URL Scheme。
+  static Uri dashenAuthUri(
+    String accessToken, {
+    String fromGameId = jfGameId,
+  }) =>
+      Uri(
         scheme: 'neteaseglauthlogin',
         host: 'applinks',
         queryParameters: {
           'action': 'authlogin',
           'code': accessToken,
-          'from': jfGameId,
+          'from': fromGameId,
         },
       );
 
@@ -125,6 +149,33 @@ class NeteaseMpayOfficial {
     final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final rand = Random.secure().nextInt(900000000) + 100000000;
     return '${udid}_${ts}_$rand';
+  }
+
+  Map<String, String> buildCommonParams(
+    DeviceProfile device, {
+    String? transId,
+    String? mcountTxId,
+  }) {
+    final tid = transId ?? _txId(device.udid);
+    final mtid = mcountTxId ?? _txId(device.udid);
+    return {
+      'game_id': gameConfig.gameId,
+      'gv': gameConfig.gv,
+      'gvn': gameConfig.gvn,
+      'cv': gameConfig.cv,
+      'sv': gameConfig.sv,
+      'app_type': gameConfig.appType,
+      'app_mode': gameConfig.appMode,
+      'jf_game_id': gameConfig.jfGameId,
+      'pkg_channel': gameConfig.pkgChannel,
+      'app_channel': gameConfig.appChannel,
+      'scp': gameConfig.scp,
+      'transid': tid,
+      'mcount_app_key': gameConfig.mcountAppKey,
+      'mcount_transaction_id': mtid,
+      '_cloud_extra_base64': gameConfig.cloudExtraBase64,
+      'sc': gameConfig.sc,
+    };
   }
 
   static Map<String, String> commonParams(
@@ -159,7 +210,7 @@ class NeteaseMpayOfficial {
         headers: {
           'Accept-Charset': 'UTF-8',
           'Accept-Language': 'zh-cn',
-          'User-Agent': userAgent(device),
+          'User-Agent': buildUserAgent(device),
           if (!isPost) 'Content-Type': Headers.formUrlEncodedContentType,
         },
       );
@@ -167,7 +218,7 @@ class NeteaseMpayOfficial {
   /// Step 1：首次向网易 MPay 注册设备，签发持久 `device_id`。
   Future<MpayDeviceInfo> registerDevice(DeviceProfile device) async {
     final body = {
-      ...commonParams(device),
+      ...buildCommonParams(device),
       'system_name': device.osName,
       'system_version': device.osVer,
       'device_name': device.deviceModel,
@@ -177,7 +228,7 @@ class NeteaseMpayOfficial {
       'device_type': '1',
     };
     final res = await dio.post<String>(
-      devicesUrl,
+      gameDevicesUrl,
       data: body,
       options: _mpayOptions(device, isPost: true),
     );
@@ -208,10 +259,10 @@ class NeteaseMpayOfficial {
     required String deviceId,
   }) async {
     final body = {
-      ...commonParams(device),
+      ...buildCommonParams(device),
       'device_id': deviceId,
       'urs_udid': deriveUrsUdid(device.udid),
-      'package_name': packageName,
+      'package_name': gameConfig.packageName,
       'device_name': device.deviceModel,
       'system_version': device.osVer,
       'resolution': device.resolution,
@@ -243,13 +294,13 @@ class NeteaseMpayOfficial {
     required String accessToken,
   }) async {
     final body = {
-      ...commonParams(device),
+      ...buildCommonParams(device),
       'opt_fields':
           'nickname,avatar,realname_status,mobile_bind_status,exit_popup_info,'
               'mask_related_mobile,related_login_status,detect_is_new_user',
       'device_id': deviceId,
       'access_token': accessToken,
-      'package_name': packageName,
+      'package_name': gameConfig.packageName,
       'device_name': device.deviceModel,
       'system_version': device.osVer,
       'resolution': device.resolution,
@@ -312,14 +363,14 @@ class NeteaseMpayOfficial {
     required String token,
   }) async {
     final query = {
-      ...commonParams(device),
+      ...buildCommonParams(device),
       'token': token,
       'opt_fields': 'realname_status',
       'verify_status': '0',
       'login_for': '2',
     };
     final res = await dio.get<String>(
-      userInfoUrl(deviceId, userId),
+      gameUserInfoUrl(deviceId, userId),
       queryParameters: query,
       options: _mpayOptions(device),
     );
@@ -338,7 +389,7 @@ class NeteaseMpayOfficial {
     required String uuid,
   }) async {
     final query = {
-      ...commonParams(device),
+      ...buildCommonParams(device),
       'uuid': uuid,
     };
     final res = await dio.get<String>(
@@ -371,14 +422,14 @@ class NeteaseMpayOfficial {
     required String extAccessToken,
   }) async {
     final body = {
-      ...commonParams(device),
+      ...buildCommonParams(device),
       'uuid': uuid,
       'scene': '',
       'device_id': deviceId,
-      'login_channel': pkgChannel,
+      'login_channel': gameConfig.pkgChannel,
       'token': token,
       'udid': device.udid,
-      'pay_channel': pkgChannel,
+      'pay_channel': gameConfig.pkgChannel,
       'extra_unisdk_data': jsonEncode({'EXT_ACCESS_TOKEN': extAccessToken}),
       'is_remember': '0',
     };

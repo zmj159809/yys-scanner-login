@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yys_scanner_login/channels/impl/bilibili_adapter.dart';
 import 'package:yys_scanner_login/channels/impl/myapp_qq_adapter.dart';
 import 'package:yys_scanner_login/core/config/channel_config.dart';
@@ -203,6 +204,149 @@ void main() {
         find.descendant(of: hero, matching: find.text('哔哩哔哩测试账号')),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'switches game via left drawer, closes drawer immediately, isolates accounts/channels, and persists selection',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({});
+      final vault = AccountVault();
+      await vault.saveSession(
+        gameId: 'g37',
+        adapterId: BilibiliAdapter.id,
+        session: validSession('g37-bili', 'g37-atk'),
+        nickname: '阴阳师B站号',
+      );
+      await vault.saveSession(
+        gameId: 'h55',
+        adapterId: BilibiliAdapter.id,
+        session: validSession('h55-bili', 'h55-atk'),
+        nickname: '第五人格B站号',
+      );
+
+      final catalog = GameCatalog.fromJson({
+        'default_game_id': 'g37',
+        'games': [
+          {
+            'game_id': 'g37',
+            'name': '阴阳师',
+            'log_key': 'g37-key',
+            'client_versions': {'gv': '157', 'gvn': '1.5.80', 'cv': 'a1.5.0'},
+            'official': {
+              'game_id': 'aecflsysdmaaaag3-g-g37',
+              'jf_game_id': 'g37',
+              'gv': '260814',
+              'gvn': '2.8.80',
+              'cv': 'a5.18.0',
+              'sv': '35',
+              'app_channel': 'netease.wyzymnqsd_cps_dev',
+              'package_name': 'com.netease.onmyoji.wyzymnqsd_cps',
+              'mcount_app_key': 'EEkEEXLymcNjM42yLY3Bn6AO15aGy4yq',
+              'support_status': 'verified',
+            },
+            'channels': [
+              {
+                'app_channel': 'bilibili_sdk',
+                'package_name': 'com.netease.onmyoji.bili',
+                'log_key': 'g37-key',
+                'support_status': 'verified',
+                'bilibili_sdk': {
+                  'bili_game_id': '166',
+                  'app_key': 'k1',
+                  'sdk_ver': '5.9.6',
+                },
+              },
+            ],
+          },
+          {
+            'game_id': 'h55',
+            'name': '第五人格',
+            'log_key': 'h55-key',
+            'client_versions': {
+              'gv': '251881013',
+              'gvn': '2025.0707.1013',
+              'cv': 'a5.10.0',
+            },
+            'channels': [
+              {
+                'app_channel': 'bilibili_sdk',
+                'package_name': 'com.netease.dwrg',
+                'log_key': 'h55-key',
+                'support_status': 'configured',
+                'bilibili_sdk': {
+                  'bili_game_id': '301',
+                  'app_key': 'h9Ejat5tFh81cq8',
+                  'sdk_ver': '5.9.6',
+                },
+              },
+            ],
+          },
+        ],
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            gameCatalogProvider.overrideWith((ref) => catalog),
+            deviceProvider.overrideWith(
+              (ref) => const DeviceProfile(udid: 'test-device'),
+            ),
+            vaultProvider.overrideWithValue(vault),
+          ],
+          child: const MaterialApp(home: HomePage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 初始为默认游戏 g37（阴阳师），首页不另加游戏选择卡片
+      expect(find.text('阴阳师扫码登录'), findsOneWidget);
+      expect(find.text('阴阳师B站号'), findsNWidgets(2));
+      expect(find.text('第五人格B站号'), findsNothing);
+
+      // 打开左侧 Drawer
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('game_drawer')), findsOneWidget);
+      expect(find.byKey(const Key('game_drawer_item_g37')), findsOneWidget);
+      expect(find.byKey(const Key('game_drawer_item_h55')), findsOneWidget);
+
+      // 点选第五人格后立即收起抽屉，渠道账号自动共用一套（原 h55 账号会合并进共享池）
+      await tester.tap(find.byKey(const Key('game_drawer_item_h55')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('game_drawer')), findsNothing);
+      expect(find.text('第五人格扫码登录'), findsOneWidget);
+      expect(find.text('第五人格B站号'), findsWidgets);
+      expect(find.text('阴阳师B站号'), findsWidgets);
+
+      // 持久化选中的游戏
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('selected_game_id'), 'h55');
+
+      // 第五人格下官服未配置（暂不支持），哔哩哔哩为已配置 · 未实测
+      await tester.tap(find.byKey(const Key('channel_switcher')));
+      await tester.pumpAndSettle();
+      expect(find.text('暂不支持'), findsWidgets);
+      expect(find.text('已配置 · 未实测'), findsWidgets);
+
+      // 点击暂不支持的官方服不会切换过去
+      await tester.tap(find.text('官方服'));
+      await tester.pumpAndSettle();
+      expect(find.text('切换登录渠道'), findsOneWidget);
+      await tester.tap(find.text('哔哩哔哩').last);
+      await tester.pumpAndSettle();
+      expect(find.text('第五人格B站号'), findsWidgets);
+
+      // 切回阴阳师后同样共享同一套渠道账号
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('game_drawer_item_g37')));
+      await tester.pumpAndSettle();
+      expect(find.text('阴阳师扫码登录'), findsOneWidget);
+      expect(find.text('阴阳师B站号'), findsWidgets);
+      expect(find.text('第五人格B站号'), findsWidgets);
     },
   );
 }

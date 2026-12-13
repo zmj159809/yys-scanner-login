@@ -4,7 +4,6 @@ import '../channels/channel_adapter.dart';
 import '../channels/impl/official_netease_adapter.dart';
 import '../core/config/channel_config.dart';
 import '../core/protocol/http.dart';
-import '../core/protocol/netease_mpay_official.dart';
 import '../core/protocol/netease_qr.dart';
 import '../core/protocol/ysdk_qq.dart';
 import '../core/util/json_value.dart';
@@ -88,12 +87,21 @@ class _ConfirmLoginSheetState extends State<ConfirmLoginSheet> {
         _setPrepareStage('正在核对二维码…');
         final scanned = await official.scanQr(widget.uuid);
         info = QrScanInfo.fromJson(scanned);
-        final alias = info.gameAlias;
-        if (alias == null) {
-          throw ProtocolException('qrcode/scan', '服务端未返回游戏信息，无法确认二维码来源');
+        final alias = info.gameAlias?.trim();
+        if (alias == null || alias.isEmpty) {
+          throw ProtocolException(
+            'qrcode/scan',
+            '服务端未返回游戏身份信息，无法确认二维码来源，禁止登录',
+          );
         }
-        if (alias != NeteaseMpayOfficial.jfGameId) {
-          throw ProtocolException('qrcode/scan', '二维码属于其它游戏: $alias');
+        if (!info.matchesGameAlias(official.gameId)) {
+          final targetLabel = info.gameName != null
+              ? '${info.gameName}（$alias）'
+              : alias;
+          throw ProtocolException(
+            'qrcode/scan',
+            '二维码属于其它游戏：$targetLabel，当前选择为《${widget.config.name}》（${widget.config.gameId}）。请返回首页从左侧边栏切换游戏后，重新选号扫码。',
+          );
         }
       } else {
         _setPrepareStage('正在获取渠道凭据…');
@@ -110,12 +118,21 @@ class _ConfirmLoginSheetState extends State<ConfirmLoginSheet> {
           versions: widget.config.clientVersions,
         );
         info = QrScanInfo.fromJson(scanned.json);
-        final alias = info.gameAlias;
-        if (alias == null) {
-          throw ProtocolException('qrcode/scan', '服务端未返回游戏信息，无法确认二维码来源');
+        final alias = info.gameAlias?.trim();
+        if (alias == null || alias.isEmpty) {
+          throw ProtocolException(
+            'qrcode/scan',
+            '服务端未返回游戏身份信息，无法确认二维码来源，禁止登录',
+          );
         }
         if (alias != widget.config.gameId) {
-          throw ProtocolException('qrcode/scan', '二维码属于其它游戏: $alias');
+          final targetLabel = info.gameName != null
+              ? '${info.gameName}（$alias）'
+              : alias;
+          throw ProtocolException(
+            'qrcode/scan',
+            '二维码属于其它游戏：$targetLabel，当前选择为《${widget.config.name}》（${widget.config.gameId}）。请返回首页从左侧边栏切换游戏后，重新选号扫码。',
+          );
         }
         _channelData = channelData;
         _confirmGameId = scanned.gameId;
@@ -158,8 +175,8 @@ class _ConfirmLoginSheetState extends State<ConfirmLoginSheet> {
         res = await official.confirmScanned(
           uuid: widget.uuid,
           session: widget.session,
-          onStage: (s) {
-            if (mounted) setState(() => _stage = s);
+          onStage: (stage) {
+            if (mounted) setState(() => _stage = stage);
           },
         );
       } else {
@@ -245,7 +262,7 @@ class _ConfirmLoginSheetState extends State<ConfirmLoginSheet> {
     }
     if (message.contains('unactivated')) {
       return '网易侧判定该账号未激活：请确认用的是该渠道下已在官方客户端登录过'
-          '阴阳师的账号；否则请先在渠道官方客户端登录一次该游戏再试。';
+          '${widget.config.name}的账号；否则请先在渠道官方客户端登录一次该游戏再试。';
     }
     return null;
   }

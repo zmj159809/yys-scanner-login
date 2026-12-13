@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yys_scanner_login/channels/impl/official_netease_adapter.dart';
+import 'package:yys_scanner_login/core/config/channel_config.dart';
 import 'package:yys_scanner_login/core/device/device_profile.dart';
 import 'package:yys_scanner_login/core/protocol/http.dart';
 import 'package:yys_scanner_login/core/protocol/netease_mpay_official.dart';
@@ -41,17 +42,21 @@ void main() {
   });
 
   group('OfficialNeteaseAdapter end-to-end protocol flow', () {
-    test('registers device once, exchanges token, and confirms without enc_uuid', () async {
+    Future<void> exerciseFlow(OfficialGameConfig config) async {
       FlutterSecureStorage.setMockInitialValues({});
       final vault = AccountVault();
+      final dioClient = Dio(BaseOptions(validateStatus: (_) => true));
+      final mpay = NeteaseMpayOfficial(dioClient, gameConfig: config);
       final requests = <RequestOptions>[];
 
-      final dio = Dio(BaseOptions(validateStatus: (_) => true));
-      dio.interceptors.add(
+      dioClient.interceptors.add(
         InterceptorsWrapper(
           onRequest: (options, handler) {
             requests.add(options);
-            if (options.path == NeteaseMpayOfficial.devicesUrl) {
+            final values = options.method == 'GET' ? options.queryParameters : options.data as Map;
+            expect(values['game_id'], config.gameId);
+            expect(values['jf_game_id'], config.jfGameId);
+            if (options.path == mpay.gameDevicesUrl) {
               final data = options.data as Map<String, dynamic>;
               expect(data['system_name'], 'android');
               expect(data['device_type'], '1');
@@ -104,7 +109,7 @@ void main() {
             }
             if (options.path == NeteaseMpayOfficial.scanUrl) {
               expect(options.queryParameters['uuid'], '1234567890');
-              expect(options.queryParameters['game_id'], NeteaseMpayOfficial.gameId);
+              expect(options.queryParameters['game_id'], config.gameId);
               return handler.resolve(
                 Response(
                   requestOptions: options,
@@ -113,7 +118,7 @@ void main() {
                     'qrcode_info': {
                       'action': 1,
                       'uuid': '1234567890',
-                      'game': {'game_alias': 'g37', 'id': NeteaseMpayOfficial.gameId},
+                      'game': {'game_alias': config.jfGameId, 'id': config.gameId},
                     },
                   }),
                 ),
@@ -141,7 +146,7 @@ void main() {
 
       final adapter = OfficialNeteaseAdapter(
         device: device,
-        mpay: NeteaseMpayOfficial(dio),
+        mpay: mpay,
         vault: vault,
       );
 
@@ -149,12 +154,12 @@ void main() {
       final prep = await adapter.prepareDashenAuth();
       expect(prep.deviceId, 'syn_device_123-d');
       expect(prep.accessToken, 'preauth_32hex');
-      expect(await vault.loadMpayDeviceId(), 'syn_device_123-d');
+      expect(await vault.loadMpayDeviceId(gameId: config.jfGameId), 'syn_device_123-d');
 
       // Second prepare reuses persisted device_id without hitting /devices
       await adapter.prepareDashenAuth();
       expect(
-        requests.where((r) => r.path == NeteaseMpayOfficial.devicesUrl).length,
+        requests.where((r) => r.path == mpay.gameDevicesUrl).length,
         1,
       );
 
@@ -177,7 +182,31 @@ void main() {
       );
       expect(confirmRes, isEmpty);
       expect(stages, ['扫码 (qrcode/scan)...', '确认登录 (confirm_login)...']);
+      if (config.jfGameId == 'h55') {
+        expect(await vault.loadMpayDeviceId(gameId: 'g37'), isNull);
+      }
+    }
+
+    test('registers device once, exchanges token, and confirms without enc_uuid',
+        () => exerciseFlow(OfficialGameConfig.g37));
+
+    // Only the short ID is real. Never ship this synthetic fixture in assets.
+    test('h55 synthetic official flow stays isolated from g37 (offline)', () async {
+      const fixture = OfficialGameConfig(
+        gameId: 'mock-only-h55',
+        jfGameId: 'h55',
+        gv: '999',
+        gvn: '9.9.9',
+        cv: 'mock',
+        sv: '35',
+        appChannel: 'mock',
+        packageName: 'invalid.example.mock',
+        mcountAppKey: 'mock-only',
+      );
+      await exerciseFlow(fixture);
     });
+
+
 
     test('throws ProtocolException when QR belongs to another game', () async {
       FlutterSecureStorage.setMockInitialValues({});
@@ -276,6 +305,43 @@ void main() {
       expect(prep.deviceId, 'fresh_device-d');
       expect(prep.accessToken, 'new_preauth_token');
       expect(await vault.loadMpayDeviceId(), 'fresh_device-d');
+    });
+
+    test('parameterizes URLs, User-Agent, and Dashen URI from OfficialGameConfig', () async {
+      const customConfig = OfficialGameConfig(
+        gameId: 'custom-long-game-id',
+        jfGameId: 'x99',
+        gv: '999',
+        gvn: '9.9.9',
+        cv: 'a9.9.0',
+        sv: '35',
+        appChannel: 'netease.custom_dev',
+        packageName: 'com.netease.custom',
+        mcountAppKey: 'custom_mcount_key',
+      );
+      final dio = Dio(BaseOptions(validateStatus: (_) => true));
+      final mpay = NeteaseMpayOfficial(dio, gameConfig: customConfig);
+
+      expect(
+        mpay.gameDevicesUrl,
+        'https://service.mkey.163.com/mpay/games/custom-long-game-id/devices',
+      );
+      expect(
+        mpay.gameUserInfoUrl('dev1', 'user1'),
+        'https://service.mkey.163.com/mpay/games/custom-long-game-id/devices/dev1/users/user1',
+      );
+      expect(
+        mpay.buildUserAgent(device),
+        startsWith('com.netease.custom/999 NeteaseMobileGame/a9.9.0'),
+      );
+      expect(
+        mpay.buildDashenAuthUri('tok').queryParameters['from'],
+        'x99',
+      );
+      final params = mpay.buildCommonParams(device);
+      expect(params['game_id'], 'custom-long-game-id');
+      expect(params['jf_game_id'], 'x99');
+      expect(params['mcount_app_key'], 'custom_mcount_key');
     });
   });
 }

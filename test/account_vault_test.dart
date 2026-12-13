@@ -140,7 +140,7 @@ void main() {
         nickname: '旧昵称',
       );
 
-      storage.failingKeys.add('vault.qq.qq-1');
+      storage.failingKeys.add('vault.game.g37.qq.qq-1');
       final saved = await vault.saveSession(
         adapterId: 'qq',
         session: session('qq-1', 'new-atk'),
@@ -148,8 +148,8 @@ void main() {
       );
 
       expect(saved.customName, isNull);
-      expect(storage.values['vault.qq.qq-1'], contains('new-atk'));
-      expect(storage.values['vault.index'], contains('qq:qq-1'));
+      expect(storage.values['vault.game.g37.qq.qq-1'], contains('new-atk'));
+      expect(storage.values['vault.index'], contains('game:g37:qq:qq-1'));
     },
   );
 
@@ -240,6 +240,108 @@ void main() {
       'bili-1',
     );
   });
+
+  test(
+    'isolates sessions, device ids, and channel values across games',
+    () async {
+      final vault = AccountVault();
+      await vault.saveSession(
+        gameId: 'g37',
+        adapterId: 'bilibili_sdk',
+        session: session('same-user', 'g37-atk'),
+        nickname: '阴阳师B站号',
+      );
+      await vault.saveSession(
+        gameId: 'h55',
+        adapterId: 'bilibili_sdk',
+        session: session('same-user', 'h55-atk'),
+        nickname: '第五人格B站号',
+      );
+      await vault.setCustomName(
+        gameId: 'g37',
+        adapterId: 'bilibili_sdk',
+        openid: 'same-user',
+        name: '痒痒鼠大号',
+      );
+
+      await vault.saveMpayDeviceId('g37-dev', gameId: 'g37');
+      await vault.saveMpayDeviceId('h55-dev', gameId: 'h55');
+
+      final g37List = await vault.listSessions(
+        gameId: 'g37',
+        adapterId: 'bilibili_sdk',
+      );
+      final h55List = await vault.listSessions(
+        gameId: 'h55',
+        adapterId: 'bilibili_sdk',
+      );
+
+      expect(g37List, hasLength(1));
+      expect(g37List.single.session.atk, 'g37-atk');
+      expect(g37List.single.customName, '痒痒鼠大号');
+      expect(h55List, hasLength(1));
+      expect(h55List.single.session.atk, 'h55-atk');
+      expect(h55List.single.customName, isNull);
+
+      expect(await vault.loadMpayDeviceId(gameId: 'g37'), 'g37-dev');
+      expect(await vault.loadMpayDeviceId(gameId: 'h55'), 'h55-dev');
+
+      await vault.delete(
+        gameId: 'h55',
+        adapterId: 'bilibili_sdk',
+        openid: 'same-user',
+      );
+      expect(
+        await vault.listSessions(gameId: 'h55', adapterId: 'bilibili_sdk'),
+        isEmpty,
+      );
+      expect(
+        (await vault.listSessions(
+          gameId: 'g37',
+          adapterId: 'bilibili_sdk',
+        )).single.session.atk,
+        'g37-atk',
+      );
+    },
+  );
+
+  test(
+    'migrates legacy unprefixed data only to g37, preserving remarks/order, idempotently without overwriting',
+    () async {
+      final storage = _ReadFailingStorage();
+      storage.values['vault.index'] =
+          '["qq:u1","qq:u2","game:g37:bilibili_sdk:b1"]';
+      storage.values['vault.qq.u1'] =
+          '{"atk":"old-atk-1","openid":"u1","atkExpire":3600,"issuedAt":1,"nickname":"一号","customName":"备注一"}';
+      storage.values['vault.qq.u2'] =
+          '{"atk":"old-atk-2","openid":"u2","atkExpire":3600,"issuedAt":1,"nickname":"二号"}';
+      storage.values['vault.game.g37.bilibili_sdk.b1'] =
+          '{"atk":"new-bili","openid":"b1","atkExpire":3600,"issuedAt":1,"nickname":"B站新"}';
+      storage.values['vault.bilibili_sdk.b1'] =
+          '{"atk":"stale-bili","openid":"b1","atkExpire":3600,"issuedAt":1}';
+      storage.values['vault.mpay.device_id'] = 'legacy-mpay-dev';
+
+      final vault = AccountVault(storage: storage);
+      await vault.migrateLegacyDataIfNeeded();
+      await vault.migrateLegacyDataIfNeeded();
+
+      final g37Qq = await vault.listSessions(gameId: 'g37', adapterId: 'qq');
+      expect(g37Qq.map((e) => e.session.openid).toList(), ['u2', 'u1']);
+      expect(g37Qq.last.customName, '备注一');
+
+      final g37Bili = await vault.listSessions(
+        gameId: 'g37',
+        adapterId: 'bilibili_sdk',
+      );
+      expect(g37Bili.single.session.atk, 'new-bili');
+
+      final h55Qq = await vault.listSessions(gameId: 'h55', adapterId: 'qq');
+      expect(h55Qq, isEmpty);
+
+      expect(await vault.loadMpayDeviceId(gameId: 'g37'), 'legacy-mpay-dev');
+      expect(await vault.loadMpayDeviceId(gameId: 'h55'), isNull);
+    },
+  );
 }
 
 class _ReadFailingStorage extends FlutterSecureStorage {
@@ -278,5 +380,18 @@ class _ReadFailingStorage extends FlutterSecureStorage {
     } else {
       values[key] = value;
     }
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    values.remove(key);
   }
 }

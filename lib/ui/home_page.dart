@@ -171,12 +171,19 @@ class _HomePageState extends ConsumerState<HomePage> {
     for (final id in _channelOrder) id: <SavedSession>[],
   };
   String _activeAdapterId = OfficialNeteaseAdapter.id;
+  String? _loadedGameId;
+  int _loadGeneration = 0;
   bool _busy = false;
   bool _restoring = true;
   String? _message;
   bool _messageIsError = false;
 
   _ChannelSpec get _activeSpec => _channels[_activeAdapterId]!;
+
+  String get _currentGameId =>
+      _loadedGameId ??
+      ref.read(configProvider).value?.gameId ??
+      AccountVault.defaultGameId;
 
   List<SavedSession> get _activeAccounts =>
       _accountsByChannel[_activeAdapterId] ?? const [];
@@ -187,42 +194,147 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _restoreSession());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final initial = ref.read(configProvider).value;
+      if (initial != null) {
+        _restoreSessionForGame(initial);
+      }
+    });
   }
 
-  Future<void> _restoreSession() async {
+  void _onGameConfigChanged(ChannelConfig config) {
+    if (_loadedGameId == config.gameId) return;
+    _restoreSessionForGame(config);
+  }
+
+  String _storageGameIdFor(String gameId, String adapterId) =>
+      adapterId == OfficialNeteaseAdapter.id
+      ? gameId
+      : AccountVault.defaultGameId;
+
+  Future<void> _restoreSessionForGame(ChannelConfig config) async {
+    final gameId = config.gameId;
+    final generation = ++_loadGeneration;
+    if (mounted) {
+      setState(() {
+        _loadedGameId = gameId;
+        _restoring = true;
+        _message = null;
+        _messageIsError = false;
+        for (final id in _channelOrder) {
+          _accountsByChannel[id] = <SavedSession>[];
+        }
+      });
+    }
     try {
       final vault = ref.read(vaultProvider);
-      final all = await vault.loadAllSessions(adapterIds: _channelOrder);
-      final index = await vault.listAccountIds();
-      if (!mounted) return;
-      String? latestChannel;
-      for (final raw in index.reversed) {
-        final sep = raw.indexOf(':');
-        if (sep <= 0) continue;
-        final adapterId = raw.substring(0, sep);
-        if ((all[adapterId]?.isNotEmpty ?? false)) {
-          latestChannel = adapterId;
-          break;
+      final sharedAdapterIds = _channelOrder
+          .where((id) => id != OfficialNeteaseAdapter.id)
+          .toList(growable: false);
+      final officialSessions = await vault.loadAllSessions(
+        gameId: gameId,
+        adapterIds: const [OfficialNeteaseAdapter.id],
+      );
+      final sharedSessions = await vault.loadAllSessions(
+        gameId: AccountVault.defaultGameId,
+        adapterIds: sharedAdapterIds,
+      );
+      if (gameId != AccountVault.defaultGameId) {
+        final legacyForGame = await vault.loadAllSessions(
+          gameId: gameId,
+          adapterIds: sharedAdapterIds,
+        );
+        for (final id in sharedAdapterIds) {
+          final legacyList = legacyForGame[id] ?? const <SavedSession>[];
+          if (legacyList.isEmpty) continue;
+          final sharedList = sharedSessions.putIfAbsent(id, () => []);
+          final existingOpenIds = sharedList
+              .map((e) => e.session.openid)
+              .toSet();
+          for (final item in legacyList.reversed) {
+            if (existingOpenIds.add(item.session.openid)) {
+              final saved = await vault.saveSession(
+                gameId: AccountVault.defaultGameId,
+                adapterId: id,
+                session: item.session,
+                nickname: item.nickname,
+              );
+              sharedList.insert(0, saved);
+            }
+            await vault.delete(
+              gameId: gameId,
+              adapterId: id,
+              openid: item.session.openid,
+            );
+          }
         }
       }
+      final latestChannel = await vault.latestAdapterForGame(
+        gameId: gameId,
+        adapterIds: _channelOrder,
+      );
+      if (!mounted ||
+          generation != _loadGeneration ||
+          _loadedGameId != gameId) {
+        return;
+      }
+      final nextAdapterId = _pickInitialAdapter(config, latestChannel);
       setState(() {
         for (final id in _channelOrder) {
-          _accountsByChannel[id] = List<SavedSession>.from(all[id] ?? const []);
+          final source = id == OfficialNeteaseAdapter.id
+              ? officialSessions[id]
+              : sharedSessions[id];
+          _accountsByChannel[id] = List<SavedSession>.from(source ?? const []);
         }
-        if (latestChannel != null) {
-          _activeAdapterId = latestChannel;
-        }
+        _activeAdapterId = nextAdapterId;
         _restoring = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted ||
+          generation != _loadGeneration ||
+          _loadedGameId != gameId) {
+        return;
+      }
       setState(() {
         _restoring = false;
         _message = '读取本地凭证失败，请重启应用重试。';
         _messageIsError = true;
       });
     }
+  }
+
+  String _pickInitialAdapter(ChannelConfig config, String? latestChannel) {
+    if (latestChannel != null && _adapterConfigured(config, latestChannel)) {
+      return latestChannel;
+    }
+    if (_adapterConfigured(config, _activeAdapterId)) {
+      return _activeAdapterId;
+    }
+    for (final id in _channelOrder) {
+      if (_adapterConfigured(config, id)) return id;
+    }
+    return _channelOrder.first;
+  }
+
+  Future<void> _switchGame(String gameId) async {
+    if (_busy) {
+      if (!mounted) return;
+      setState(() {
+        _message = '登录或校验进行中，请先完成或取消当前操作后再切换游戏。';
+        _messageIsError = true;
+      });
+      return;
+    }
+    if (gameId == _currentGameId) return;
+    setState(() {
+      _restoring = true;
+      _message = null;
+      _messageIsError = false;
+      for (final id in _channelOrder) {
+        _accountsByChannel[id] = <SavedSession>[];
+      }
+    });
+    await ref.read(selectedGameIdProvider.notifier).selectGame(gameId);
   }
 
   void _selectChannel(String adapterId) {
@@ -235,16 +347,22 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> _openChannelPicker() async {
-    if (_busy) return;
+    final config = ref.read(configProvider).value;
+    if (_busy || config == null) return;
     final selected = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       builder: (context) => _ChannelPickerSheet(
+        config: config,
         specs: [for (final id in _channelOrder) _channels[id]!],
         activeAdapterId: _activeAdapterId,
         countsByChannel: {
           for (final id in _channelOrder)
             id: _accountsByChannel[id]?.length ?? 0,
+        },
+        statusByChannel: {
+          for (final id in _channelOrder)
+            id: config.supportStatusForAdapter(id),
         },
       ),
     );
@@ -262,9 +380,11 @@ class _HomePageState extends ConsumerState<HomePage> {
     final vault = ref.read(vaultProvider);
     switch (adapterId) {
       case OfficialNeteaseAdapter.id:
+        final officialConfig = config.official;
+        if (officialConfig == null) return null;
         return OfficialNeteaseAdapter(
           device: device,
-          mpay: NeteaseMpayOfficial(dio),
+          mpay: NeteaseMpayOfficial(dio, gameConfig: officialConfig),
           vault: vault,
         );
       case MyappQqAdapter.id:
@@ -291,7 +411,11 @@ class _HomePageState extends ConsumerState<HomePage> {
           entry: entry,
           device: device,
           sauth: sauth,
-          login: await createHonorLogin(sauth: sauth, vault: vault),
+          login: await createHonorLogin(
+            sauth: sauth,
+            vault: vault,
+            gameId: config.gameId,
+          ),
         );
       case HuaweiAdapter.id:
         final entry = config.channel(HuaweiAdapter.id);
@@ -304,6 +428,7 @@ class _HomePageState extends ConsumerState<HomePage> {
             sauth: sauth,
             device: device,
             vault: vault,
+            gameId: config.gameId,
           ),
         );
       case VivoAdapter.id:
@@ -313,7 +438,10 @@ class _HomePageState extends ConsumerState<HomePage> {
       case OppoAdapter.id:
         final entry = config.channel(OppoAdapter.id);
         if (entry == null) return null;
-        final identity = await OppoDeviceIdentity.load(vault);
+        final identity = await OppoDeviceIdentity.load(
+          vault,
+          gameId: config.gameId,
+        );
         final pkgName = entry.params['oppo']?.toString().trim();
         final login = OppoLogin(
           dio,
@@ -336,6 +464,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         final entry = config.channel(M4399Adapter.id);
         if (entry == null) return null;
         final udid = await vault.loadOrCreateChannelValue(
+          gameId: config.gameId,
           channel: M4399Adapter.id,
           field: 'udid',
           create: () => _randomHex(62),
@@ -352,14 +481,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
   }
 
-  static String _configKeyFor(String adapterId) =>
-      adapterId == MyappQqAdapter.id || adapterId == WechatAdapter.id
-      ? 'myapp'
-      : adapterId;
-
   bool _adapterConfigured(ChannelConfig config, String adapterId) =>
-      adapterId == OfficialNeteaseAdapter.id ||
-      config.channel(_configKeyFor(adapterId)) != null;
+      config.supportStatusForAdapter(adapterId) !=
+      ChannelSupportStatus.unsupported;
 
   static String _randomHex(int length) {
     final rng = Random.secure();
@@ -402,10 +526,11 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> _loginOfficial() async {
+    final gameId = _currentGameId;
     final adapter = (await _adapterFor(
       OfficialNeteaseAdapter.id,
     )) as OfficialNeteaseAdapter?;
-    if (!mounted || adapter == null) return;
+    if (!mounted || adapter == null || gameId != _loadedGameId) return;
     setState(() {
       _busy = true;
       _message = null;
@@ -413,15 +538,16 @@ class _HomePageState extends ConsumerState<HomePage> {
     });
     try {
       final result = await OfficialLoginPage.open(context, adapter: adapter);
-      if (result == null || !mounted) return;
+      if (result == null || !mounted || gameId != _loadedGameId) return;
       final saved = await ref
           .read(vaultProvider)
           .saveSession(
+            gameId: _storageGameIdFor(gameId, adapter.adapterId),
             adapterId: adapter.adapterId,
             session: result.session,
             nickname: result.nickname,
           );
-      if (!mounted) return;
+      if (!mounted || gameId != _loadedGameId) return;
       setState(() {
         _promoteLocalAccount(adapter.adapterId, saved);
         _message = '官方服登录成功，凭据已存入 Keystore。';
@@ -440,8 +566,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> _loginQq() async {
+    final gameId = _currentGameId;
     final adapter = (await _adapterFor(MyappQqAdapter.id)) as MyappQqAdapter?;
-    if (!mounted || adapter == null) return;
+    if (!mounted || adapter == null || gameId != _loadedGameId) return;
     setState(() {
       _busy = true;
       _message = null;
@@ -454,7 +581,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         qrHint: true,
         userAgent: ref.read(deviceProvider).value?.mobileWebUserAgent,
       );
-      if (!mounted) return;
+      if (!mounted || gameId != _loadedGameId) return;
       if (cb == null) {
         setState(() {
           _busy = false;
@@ -469,15 +596,16 @@ class _HomePageState extends ConsumerState<HomePage> {
         atk: session.atk,
         openid: session.openid,
       );
-      if (!mounted) return;
+      if (!mounted || gameId != _loadedGameId) return;
       final saved = await ref
           .read(vaultProvider)
           .saveSession(
+            gameId: _storageGameIdFor(gameId, adapter.adapterId),
             adapterId: adapter.adapterId,
             session: session,
             nickname: nick,
           );
-      if (!mounted) return;
+      if (!mounted || gameId != _loadedGameId) return;
       setState(() {
         _promoteLocalAccount(adapter.adapterId, saved);
         _busy = false;
@@ -496,8 +624,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> _loginBilibili() async {
+    final gameId = _currentGameId;
     final adapter = (await _adapterFor(BilibiliAdapter.id)) as BilibiliAdapter?;
-    if (!mounted || adapter == null) return;
+    if (!mounted || adapter == null || gameId != _loadedGameId) return;
     setState(() {
       _busy = true;
       _message = null;
@@ -509,15 +638,16 @@ class _HomePageState extends ConsumerState<HomePage> {
         adapter: adapter,
         login: BilibiliLogin(ref.read(dioProvider)),
       );
-      if (result == null || !mounted) return;
+      if (result == null || !mounted || gameId != _loadedGameId) return;
       final saved = await ref
           .read(vaultProvider)
           .saveSession(
+            gameId: _storageGameIdFor(gameId, adapter.adapterId),
             adapterId: adapter.adapterId,
             session: result.session,
             nickname: result.nickname,
           );
-      if (!mounted) return;
+      if (!mounted || gameId != _loadedGameId) return;
       setState(() {
         _promoteLocalAccount(adapter.adapterId, saved);
         _message = '哔哩哔哩登录成功，凭据已存入 Keystore。';
@@ -621,10 +751,14 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> _loginOppo() async {
+    final gameId = _currentGameId;
     final adapter = (await _adapterFor(OppoAdapter.id)) as OppoAdapter?;
-    if (!mounted || adapter == null) return;
-    final identity = await OppoDeviceIdentity.load(ref.read(vaultProvider));
-    if (!mounted) return;
+    if (!mounted || adapter == null || gameId != _loadedGameId) return;
+    final identity = await OppoDeviceIdentity.load(
+      ref.read(vaultProvider),
+      gameId: gameId,
+    );
+    if (!mounted || gameId != _loadedGameId) return;
     await _runChannelLogin(
       adapter,
       () => OppoLoginPage.open(
@@ -650,6 +784,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     ChannelAdapter adapter,
     Future<({MyappSession session, String? nickname})?> Function() open,
   ) async {
+    final gameId = _currentGameId;
     setState(() {
       _busy = true;
       _message = null;
@@ -657,15 +792,16 @@ class _HomePageState extends ConsumerState<HomePage> {
     });
     try {
       final result = await open();
-      if (result == null || !mounted) return;
+      if (result == null || !mounted || gameId != _loadedGameId) return;
       final saved = await ref
           .read(vaultProvider)
           .saveSession(
+            gameId: _storageGameIdFor(gameId, adapter.adapterId),
             adapterId: adapter.adapterId,
             session: result.session,
             nickname: result.nickname,
           );
-      if (!mounted) return;
+      if (!mounted || gameId != _loadedGameId) return;
       setState(() {
         _promoteLocalAccount(adapter.adapterId, saved);
         _message = '${adapter.displayName}登录成功，凭据已存入 Keystore。';
@@ -685,6 +821,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _activateAccount(SavedSession target) async {
     if (_busy) return;
     if (_activeAccount?.session.openid == target.session.openid) return;
+    final gameId = _currentGameId;
     final adapterId = _activeAdapterId;
     setState(() {
       _busy = true;
@@ -695,10 +832,11 @@ class _HomePageState extends ConsumerState<HomePage> {
       await ref
           .read(vaultProvider)
           .setActiveAccount(
+            gameId: _storageGameIdFor(gameId, adapterId),
             adapterId: adapterId,
             openid: target.session.openid,
           );
-      if (!mounted) return;
+      if (!mounted || gameId != _loadedGameId) return;
       setState(() {
         _promoteLocalAccount(adapterId, target);
       });
@@ -748,6 +886,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
     if (submittedName == null || !mounted || _busy) return;
 
+    final gameId = _currentGameId;
     setState(() {
       _busy = true;
       _message = null;
@@ -757,11 +896,12 @@ class _HomePageState extends ConsumerState<HomePage> {
       final saved = await ref
           .read(vaultProvider)
           .setCustomName(
+            gameId: _storageGameIdFor(gameId, adapterId),
             adapterId: adapterId,
             openid: target.session.openid,
             name: submittedName,
           );
-      if (!mounted) return;
+      if (!mounted || gameId != _loadedGameId) return;
       final accounts = _accountsByChannel[adapterId]!;
       final index = accounts.indexWhere(
         (item) => item.session.openid == target.session.openid,
@@ -811,6 +951,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
     if (confirmed != true || !mounted) return;
 
+    final gameId = _currentGameId;
     final adapterId = _activeAdapterId;
     setState(() {
       _busy = true;
@@ -820,8 +961,12 @@ class _HomePageState extends ConsumerState<HomePage> {
     try {
       await ref
           .read(vaultProvider)
-          .delete(adapterId: adapterId, openid: target.session.openid);
-      if (!mounted) return;
+          .delete(
+            gameId: _storageGameIdFor(gameId, adapterId),
+            adapterId: adapterId,
+            openid: target.session.openid,
+          );
+      if (!mounted || gameId != _loadedGameId) return;
       setState(() {
         _accountsByChannel[adapterId]?.removeWhere(
           (item) => item.session.openid == target.session.openid,
@@ -847,6 +992,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (!mounted) return;
     final account = _activeAccount;
     final config = ref.read(configProvider).value;
+    final gameId = _currentGameId;
     if (adapter == null || account == null || config == null) return;
     var session = account.session;
     if (adapter is WechatAdapter) {
@@ -863,11 +1009,12 @@ class _HomePageState extends ConsumerState<HomePage> {
         );
         if (!identical(session, account.session)) {
           final saved = await vault.saveSession(
+            gameId: _storageGameIdFor(gameId, adapter.adapterId),
             adapterId: adapter.adapterId,
             session: session,
             nickname: account.nickname,
           );
-          if (!mounted) return;
+          if (!mounted || gameId != _loadedGameId) return;
           setState(() => _promoteLocalAccount(adapter.adapterId, saved));
         }
       } catch (error) {
@@ -929,6 +1076,12 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AsyncValue<ChannelConfig>>(configProvider, (_, next) {
+      if (next.hasValue) {
+        _onGameConfigChanged(next.requireValue);
+      }
+    });
+    final catalog = ref.watch(gameCatalogProvider);
     final config = ref.watch(configProvider);
     final device = ref.watch(deviceProvider);
     final ready =
@@ -942,9 +1095,29 @@ class _HomePageState extends ConsumerState<HomePage> {
     final accounts = _activeAccounts;
     final activeAccount = _activeAccount;
     final activeValid = activeAccount?.session.isValid ?? false;
+    final activeConfig = config.value;
+    final activeGameName = activeConfig?.name ?? '阴阳师';
+    final activeStatus =
+        activeConfig?.supportStatusForAdapter(_activeAdapterId) ??
+        ChannelSupportStatus.verified;
+    final effectiveHint = _activeAdapterId == HonorAdapter.id
+        ? '荣耀账号扫码后会自动为$activeGameName包名静默授权。'
+        : spec.loginHint;
+    final games = catalog.hasValue
+        ? catalog.requireValue.orderedGames
+        : [?activeConfig];
 
     return Scaffold(
-      appBar: AppBar(title: const Text('阴阳师扫码登录')),
+      drawer: _GameDrawer(
+        games: games,
+        activeGameId: activeConfig?.gameId ?? _currentGameId,
+        switchingBlocked: _busy,
+        onSelectGame: (gameId) {
+          Navigator.of(context).pop();
+          _switchGame(gameId);
+        },
+      ),
+      appBar: AppBar(title: Text('$activeGameName扫码登录')),
       body: config.isLoading || device.isLoading || _restoring
           ? const Center(child: CircularProgressIndicator())
           : config.hasError || device.hasError
@@ -964,6 +1137,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                   spec: spec,
                   accent: accent,
                   accountCount: accounts.length,
+                  supportStatus: activeStatus,
                   enabled: !_busy,
                   onTap: _openChannelPicker,
                 ),
@@ -1067,7 +1241,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: Text(
-                      spec.loginHint,
+                      effectiveHint,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: cs.onSurfaceVariant,
                         height: 1.4,
@@ -1083,11 +1257,160 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 }
 
+class _GameDrawer extends StatelessWidget {
+  const _GameDrawer({
+    required this.games,
+    required this.activeGameId,
+    required this.switchingBlocked,
+    required this.onSelectGame,
+  });
+
+  final List<ChannelConfig> games;
+  final String activeGameId;
+  final bool switchingBlocked;
+  final ValueChanged<String> onSelectGame;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    return Drawer(
+      key: const Key('game_drawer'),
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '切换游戏',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    switchingBlocked
+                        ? '登录或校验进行中，暂不可切换游戏'
+                        : '官服凭据按游戏隔离，渠道服共用一套',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: switchingBlocked ? cs.error : cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(),
+            Expanded(
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                itemCount: games.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 6),
+                itemBuilder: (context, index) {
+                  final game = games[index];
+                  final selected = game.gameId == activeGameId;
+                  return ListTile(
+                    key: Key('game_drawer_item_${game.gameId}'),
+                    selected: selected,
+                    enabled: !switchingBlocked || selected,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    selectedTileColor: cs.primaryContainer.withValues(
+                      alpha: 0.55,
+                    ),
+                    leading: _GameAvatar(
+                      gameId: game.gameId,
+                      selected: selected,
+                    ),
+                    title: Text(
+                      game.name,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    subtitle: Text(
+                      game.official != null
+                          ? '${game.gameId} · 含官服与渠道服'
+                          : '${game.gameId} · 仅渠道服（未配置官服）',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    trailing: selected
+                        ? Icon(Icons.check_circle_rounded, color: cs.primary)
+                        : null,
+                    onTap: switchingBlocked
+                        ? null
+                        : () => onSelectGame(game.gameId),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GameAvatar extends StatelessWidget {
+  const _GameAvatar({required this.gameId, required this.selected});
+
+  final String gameId;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      width: 40,
+      height: 40,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: selected
+            ? Border.all(color: cs.primary, width: 2)
+            : null,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(selected ? 8 : 10),
+        child: Image.asset(
+          'assets/icons/$gameId.png',
+          width: 40,
+          height: 40,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => CircleAvatar(
+            backgroundColor: selected
+                ? cs.primary
+                : cs.surfaceContainerHighest,
+            foregroundColor: selected ? cs.onPrimary : cs.onSurfaceVariant,
+            child: Text(
+              gameId.toUpperCase(),
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ChannelSwitcherCard extends StatelessWidget {
   const _ChannelSwitcherCard({
     required this.spec,
     required this.accent,
     required this.accountCount,
+    required this.supportStatus,
     required this.enabled,
     required this.onTap,
   });
@@ -1095,6 +1418,7 @@ class _ChannelSwitcherCard extends StatelessWidget {
   final _ChannelSpec spec;
   final Color accent;
   final int accountCount;
+  final ChannelSupportStatus supportStatus;
   final bool enabled;
   final VoidCallback onTap;
 
@@ -1162,7 +1486,11 @@ class _ChannelSwitcherCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      spec.subtitle,
+                      supportStatus == ChannelSupportStatus.configured
+                          ? '${spec.subtitle}（${supportStatus.label}）'
+                          : supportStatus == ChannelSupportStatus.unsupported
+                          ? '当前游戏暂不支持该渠道'
+                          : spec.subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
@@ -1211,11 +1539,15 @@ class _ChannelPickerSheet extends StatelessWidget {
     required this.specs,
     required this.activeAdapterId,
     required this.countsByChannel,
+    required this.statusByChannel,
+    required this.config,
   });
 
   final List<_ChannelSpec> specs;
   final String activeAdapterId;
   final Map<String, int> countsByChannel;
+  final Map<String, ChannelSupportStatus> statusByChannel;
+  final ChannelConfig config;
 
   @override
   Widget build(BuildContext context) {
@@ -1258,7 +1590,15 @@ class _ChannelPickerSheet extends StatelessWidget {
                   spec: specs[i],
                   selected: specs[i].id == activeAdapterId,
                   count: countsByChannel[specs[i].id] ?? 0,
-                  onTap: () => Navigator.of(context).pop(specs[i].id),
+                  supportStatus:
+                      statusByChannel[specs[i].id] ??
+                      ChannelSupportStatus.verified,
+                  onTap:
+                      (statusByChannel[specs[i].id] ??
+                              ChannelSupportStatus.verified) ==
+                          ChannelSupportStatus.unsupported
+                      ? null
+                      : () => Navigator.of(context).pop(specs[i].id),
                 ),
               ],
             ],
@@ -1274,23 +1614,32 @@ class _ChannelOptionTile extends StatelessWidget {
     required this.spec,
     required this.selected,
     required this.count,
+    required this.supportStatus,
     required this.onTap,
   });
 
   final _ChannelSpec spec;
   final bool selected;
   final int count;
-  final VoidCallback onTap;
+  final ChannelSupportStatus supportStatus;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final accent = _HomePageState._adaptedAccent(context, spec.accentColor);
-    final countText = count > 0 ? '已存 $count 个' : '未添加';
+    final supported = supportStatus != ChannelSupportStatus.unsupported;
+    final countText = !supported
+        ? supportStatus.label
+        : count > 0
+        ? '已存 $count 个'
+        : '未添加';
 
     return Material(
-      color: selected
+      color: !supported
+          ? cs.surfaceContainerHighest.withValues(alpha: 0.16)
+          : selected
           ? accent.withValues(alpha: 0.08)
           : cs.surfaceContainerHighest.withValues(alpha: 0.3),
       shape: RoundedRectangleBorder(
@@ -1313,10 +1662,16 @@ class _ChannelOptionTile extends StatelessWidget {
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.14),
+                  color: (supported ? accent : cs.onSurfaceVariant).withValues(
+                    alpha: 0.14,
+                  ),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(spec.icon, color: accent, size: 21),
+                child: Icon(
+                  spec.icon,
+                  color: supported ? accent : cs.onSurfaceVariant,
+                  size: 21,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1329,6 +1684,7 @@ class _ChannelOptionTile extends StatelessWidget {
                           spec.name,
                           style: theme.textTheme.titleSmall?.copyWith(
                             fontWeight: FontWeight.w700,
+                            color: supported ? null : cs.onSurfaceVariant,
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -1338,7 +1694,7 @@ class _ChannelOptionTile extends StatelessWidget {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: count > 0
+                            color: count > 0 && supported
                                 ? accent.withValues(alpha: 0.12)
                                 : cs.surfaceContainerHighest,
                             borderRadius: BorderRadius.circular(999),
@@ -1346,16 +1702,41 @@ class _ChannelOptionTile extends StatelessWidget {
                           child: Text(
                             countText,
                             style: theme.textTheme.labelSmall?.copyWith(
-                              color: count > 0 ? accent : cs.onSurfaceVariant,
+                              color: count > 0 && supported
+                                  ? accent
+                                  : cs.onSurfaceVariant,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
+                        if (supportStatus ==
+                            ChannelSupportStatus.configured) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cs.tertiaryContainer.withValues(
+                                alpha: 0.7,
+                              ),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              supportStatus.label,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: cs.onTertiaryContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      spec.subtitle,
+                      supported ? spec.subtitle : '当前游戏未配置该渠道参数',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: cs.onSurfaceVariant,
                       ),
@@ -1364,7 +1745,9 @@ class _ChannelOptionTile extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              if (selected)
+              if (!supported)
+                Icon(Icons.block_rounded, color: cs.outline, size: 20)
+              else if (selected)
                 Icon(Icons.check_circle_rounded, color: accent, size: 22)
               else
                 Icon(Icons.circle_outlined, color: cs.outlineVariant, size: 20),

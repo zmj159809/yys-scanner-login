@@ -36,7 +36,9 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
   String get adapterId => id;
 
   @override
-  String get loginChannel => NeteaseMpayOfficial.pkgChannel;
+  String get loginChannel => mpay.gameConfig.pkgChannel;
+
+  String get gameId => mpay.gameConfig.jfGameId;
 
   @override
   String get displayName => '官方服';
@@ -46,10 +48,10 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
 
   /// 获取或首次注册并持久化本机固定 `mpayDeviceId`。
   Future<String> ensureDeviceId() async {
-    final existing = await vault.loadMpayDeviceId();
+    final existing = await vault.loadMpayDeviceId(gameId: gameId);
     if (existing != null && existing.isNotEmpty) return existing;
     final info = await mpay.registerDevice(device);
-    await vault.saveMpayDeviceId(info.deviceId);
+    await vault.saveMpayDeviceId(info.deviceId, gameId: gameId);
     return info.deviceId;
   }
 
@@ -58,7 +60,7 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
   /// 若本地复用的 `mpayDeviceId` 在预授权阶段被服务端拒绝，自动重新注册一次设备并重试。
   Future<({String deviceId, String accessToken, Uri authUri})>
   prepareDashenAuth() async {
-    final cached = await vault.loadMpayDeviceId();
+    final cached = await vault.loadMpayDeviceId(gameId: gameId);
     var deviceId = cached ?? await ensureDeviceId();
     String accessToken;
     try {
@@ -69,7 +71,7 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
     } on ProtocolException {
       if (cached == null || cached.isEmpty) rethrow;
       final refreshed = await mpay.registerDevice(device);
-      await vault.saveMpayDeviceId(refreshed.deviceId);
+      await vault.saveMpayDeviceId(refreshed.deviceId, gameId: gameId);
       deviceId = refreshed.deviceId;
       accessToken = await mpay.requestPreauthToken(
         device: device,
@@ -79,7 +81,7 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
     return (
       deviceId: deviceId,
       accessToken: accessToken,
-      authUri: NeteaseMpayOfficial.dashenAuthUri(accessToken),
+      authUri: mpay.buildDashenAuthUri(accessToken),
     );
   }
 
@@ -134,7 +136,7 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
         ? session.payToken!
         : (NeteaseMpayOfficial.extractExtTokenFromMpayToken(session.atk) ?? '');
     return {
-      ...NeteaseMpayOfficial.commonParams(device),
+      ...mpay.buildCommonParams(device),
       'scene': '',
       'device_id': session.pf,
       'login_channel': loginChannel,
@@ -158,7 +160,7 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
   }) async {
     final deviceId = session.pf.isNotEmpty
         ? session.pf
-        : (await vault.loadMpayDeviceId() ?? '');
+        : (await vault.loadMpayDeviceId(gameId: gameId) ?? '');
     if (deviceId.isEmpty) {
       throw ProtocolException('confirm_login', '缺少官服设备 ID，请重新授权登录');
     }
@@ -192,7 +194,7 @@ class OfficialNeteaseAdapter implements ChannelAdapter {
     if (alias == null) {
       throw ProtocolException('qrcode/scan', '服务端未返回游戏信息，无法确认二维码来源');
     }
-    if (alias != NeteaseMpayOfficial.jfGameId) {
+    if (alias != gameId) {
       throw ProtocolException('qrcode/scan', '二维码属于其它游戏: $alias');
     }
 

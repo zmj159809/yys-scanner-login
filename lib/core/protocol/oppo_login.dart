@@ -21,8 +21,12 @@ class OppoDeviceIdentity {
   final String guid;
   final String vaid;
 
-  static Future<OppoDeviceIdentity> load(AccountVault vault) async {
+  static Future<OppoDeviceIdentity> load(
+    AccountVault vault, {
+    String gameId = AccountVault.defaultGameId,
+  }) async {
     var uuid = await vault.loadOrCreateChannelValue(
+      gameId: gameId,
       channel: 'oppo',
       field: 'guid_uuid',
       create: _randomHex32,
@@ -31,19 +35,26 @@ class OppoDeviceIdentity {
     if (uuid.isEmpty) {
       uuid = _randomHex32();
       await vault.saveChannelValue(
+        gameId: gameId,
         channel: 'oppo',
         field: 'guid_uuid',
         value: uuid,
       );
     }
     var vaid = await vault.loadOrCreateChannelValue(
+      gameId: gameId,
       channel: 'oppo',
       field: 'vaid',
       create: () => OppoNativeConsts.generateVaid(uuid),
     );
     if (!RegExp(r'^\d{8}[0-9a-f]{32}$').hasMatch(vaid)) {
       vaid = OppoNativeConsts.generateVaid(uuid);
-      await vault.saveChannelValue(channel: 'oppo', field: 'vaid', value: vaid);
+      await vault.saveChannelValue(
+        gameId: gameId,
+        channel: 'oppo',
+        field: 'vaid',
+        value: vaid,
+      );
     }
     return OppoDeviceIdentity(
       guidUuid: uuid,

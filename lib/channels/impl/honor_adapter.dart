@@ -106,8 +106,10 @@ String newHonorDeviceId() {
 Future<HonorLogin> createHonorLogin({
   required NeteaseSauth sauth,
   required AccountVault vault,
+  String gameId = AccountVault.defaultGameId,
 }) async {
   final deviceId = await vault.loadOrCreateChannelValue(
+    gameId: gameId,
     channel: HonorAdapter.id,
     field: 'device_id',
     create: newHonorDeviceId,
